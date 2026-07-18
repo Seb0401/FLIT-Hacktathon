@@ -364,16 +364,15 @@
 }
 
 /* --- Splash inicial estilo app movil --- */
+/* Solo transform y opacity: sin filtros, para que el arranque no trabe. */
 @keyframes splash-logo {
   0% {
     opacity: 0;
-    transform: scale(0.6) translateY(14px);
-    filter: blur(6px);
+    transform: scale(0.72) translateY(10px);
   }
-  60% {
+  65% {
     opacity: 1;
-    transform: scale(1.06) translateY(0);
-    filter: blur(0);
+    transform: scale(1.05) translateY(0);
   }
   100% {
     opacity: 1;
@@ -384,12 +383,12 @@
 @keyframes splash-word {
   from {
     opacity: 0;
-    letter-spacing: 0.42em;
-    transform: translateY(10px);
+    letter-spacing: 0.3em;
+    transform: translateY(8px);
   }
   to {
     opacity: 1;
-    letter-spacing: 0.16em;
+    letter-spacing: 0.14em;
     transform: translateY(0);
   }
 }
