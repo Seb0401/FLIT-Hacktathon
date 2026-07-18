@@ -21,8 +21,9 @@ const spaceMono = Space_Mono({
 });
 
 export const metadata: Metadata = {
-  title: "Agronomo Autonomo",
+  title: "CHAKANA",
   description: "Triaje visual de papa desde una foto.",
+  icons: { icon: "/favicon.png", apple: "/favicon.png" },
 };
 
 export default function RootLayout({
