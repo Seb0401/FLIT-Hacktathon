@@ -24,6 +24,7 @@ import {
   Upload,
 } from "lucide-react";
 import { AgentInterview } from "@/components/AgentInterview";
+import { SplashScreen } from "@/components/SplashScreen";
 import { answersToFarmerContext, getNextQuestion, type InterviewAnswers, type InterviewKey } from "@/lib/agent/interview";
 import { buildReasoningReport } from "@/lib/agent/reasoning";
 import { decideCase, type CaseStatus } from "@/lib/agent/case-policy";
@@ -525,12 +526,14 @@ export default function Home() {
 
   return (
     <>
+      <SplashScreen />
       <main className="relative mx-auto flex h-dvh max-h-dvh w-full max-w-md flex-col overflow-hidden bg-background text-foreground shadow-xl shadow-slate-900/10 sm:my-4 sm:h-[calc(100dvh-2rem)] sm:max-h-[calc(100dvh-2rem)] sm:border sm:border-[var(--line-soft)]">
-      <section className="aa-scroll min-h-0 flex-1 overflow-y-auto px-4 pb-4 pt-14">
+      {/* key fuerza el remontaje para que cada paso vuelva a animar su entrada. */}
+      <section key={step} className="aa-scroll aa-screen-in min-h-0 flex-1 overflow-y-auto px-4 pb-4 pt-14">
         {step === "cultivo" && <ScreenShell icon={<Leaf className="size-7" />} kicker="Cultivo" title="Tipo de papa" subtitle="Elige la variedad para ajustar el analisis.">
           <PotatoShowcase options={visualCropOptions} onSelect={selectCrop} />
           <div className="mt-4 grid grid-cols-2 gap-3">
-            {fallbackCropOptions.map((option) => <button key={option.value} type="button" onClick={() => selectCrop(option)} className="group rounded-[8px] border border-[var(--line-soft)] bg-white p-3 text-left transition hover:border-primary/40 hover:bg-primary/8">
+            {fallbackCropOptions.map((option, index) => <button key={option.value} type="button" onClick={() => selectCrop(option)} style={{ "--i": index + 4 } as React.CSSProperties} className="aa-stagger aa-press group rounded-[8px] border border-[var(--line-soft)] bg-white p-3 text-left transition hover:border-primary/40 hover:bg-primary/8">
               <span className="mb-3 inline-flex rounded-full border border-white/10 bg-slate-50 px-2.5 py-1 text-[10px] font-bold uppercase text-muted-foreground group-hover:border-primary/25 group-hover:text-primary">{option.badge}</span>
               <span className="block text-base font-bold">{option.label}</span>
               <span className="mt-1 block text-xs leading-snug text-muted-foreground">{option.detail}</span>
@@ -584,14 +587,14 @@ export default function Home() {
 
             {planTab === "hoy" && <div className="min-h-0 space-y-3">
               <div className="flex flex-wrap items-center gap-2">
-                <span className={cn("inline-flex rounded-full border px-2.5 py-1 text-[11px] font-bold", statusTone(decision.status))}>{statusLabel(decision.status)}</span>
-                {assessment && <span className="inline-flex rounded-full border border-[var(--line-soft)] bg-white px-2.5 py-1 text-[11px] font-bold text-muted-foreground">Confianza {Math.round(assessment.confidence * 100)}%</span>}
+                <span className={cn("aa-pop inline-flex rounded-full border px-2.5 py-1 text-[11px] font-bold", statusTone(decision.status))}>{statusLabel(decision.status)}</span>
+                {assessment && <span style={{ "--i": 1 } as React.CSSProperties} className="aa-pop inline-flex rounded-full border border-[var(--line-soft)] bg-white px-2.5 py-1 text-[11px] font-bold text-muted-foreground">Confianza {Math.round(assessment.confidence * 100)}%</span>}
               </div>
 
               <ol className="grid gap-2">
                 {decision.actionToday.map((action, index) => {
                   const { Icon, tint } = actionVisual(action);
-                  return <li key={action} className="group relative overflow-hidden rounded-xl border border-[var(--line-soft)] bg-white p-2.5 shadow-sm transition hover:border-primary/35">
+                  return <li key={action} style={{ "--i": index } as React.CSSProperties} className="aa-stagger group relative overflow-hidden rounded-xl border border-[var(--line-soft)] bg-white p-2.5 shadow-sm transition hover:-translate-y-0.5 hover:border-primary/35 hover:shadow-md">
                     <span className={cn("absolute inset-y-0 left-0 w-1", tint.bar)} />
                     <span className="grid grid-cols-[34px_1fr] items-start gap-2.5 pl-1.5">
                       <span className={cn("grid size-8 place-items-center rounded-xl border", tint.chip)}>
@@ -634,16 +637,16 @@ export default function Home() {
 
       <footer className="shrink-0 space-y-3 border-t border-[var(--line-soft)] bg-white/95 p-3 backdrop-blur-xl">
         {step === "ubicacion" && <div className="grid gap-2">
-          <button type="button" onClick={useManualLocation} className="aa-btn-secondary w-full">Usar ubicacion manual</button>
+          <button type="button" onClick={useManualLocation} className="aa-press aa-btn-secondary w-full">Usar ubicacion manual</button>
           <button type="button" onClick={locate} disabled={locating} className="text-xs font-bold text-muted-foreground disabled:opacity-40">Reintentar GPS</button>
         </div>}
-        {step === "foto" && <button type="button" onClick={analyzeInitialPhoto} disabled={!file || running} className="aa-btn-primary flex w-full items-center justify-center gap-2 disabled:opacity-40"><Sprout className="size-4" />Analizar</button>}
-        {step === "revision" && <button type="button" onClick={() => setStep(decision && !hasPendingAgentQuestion ? "resultado" : "foto")} disabled={(running && !decision) || hasPendingAgentQuestion} className="aa-btn-primary flex w-full items-center justify-center gap-2 disabled:opacity-40">{running ? "Analizando..." : hasPendingAgentQuestion ? "Responder preguntas" : decision ? "Ver resultado" : "Cambiar foto"}<ChevronRight className="size-4" /></button>}
+        {step === "foto" && <button type="button" onClick={analyzeInitialPhoto} disabled={!file || running} className="aa-press aa-btn-primary flex w-full items-center justify-center gap-2 disabled:opacity-40"><Sprout className="size-4" />Analizar</button>}
+        {step === "revision" && <button type="button" onClick={() => setStep(decision && !hasPendingAgentQuestion ? "resultado" : "foto")} disabled={(running && !decision) || hasPendingAgentQuestion} className="aa-press aa-btn-primary flex w-full items-center justify-center gap-2 disabled:opacity-40">{running ? "Analizando..." : hasPendingAgentQuestion ? "Responder preguntas" : decision ? "Ver resultado" : "Cambiar foto"}<ChevronRight className="size-4" /></button>}
         {step === "resultado" && <div className="grid grid-cols-2 gap-2">
-          <button type="button" onClick={downloadReport} disabled={!history.length} className="aa-btn-secondary disabled:opacity-40"><Download className="mr-2 inline size-4" />Resumen</button>
+          <button type="button" onClick={downloadReport} disabled={!history.length} className="aa-press aa-btn-secondary disabled:opacity-40"><Download className="mr-2 inline size-4" />Resumen</button>
           {nextDemoCheckpoint
-            ? <button type="button" onClick={runDemoCheckpoint} disabled={running} className="aa-btn-primary disabled:opacity-40">{running ? "Analizando..." : `Ir al dia ${nextDemoCheckpoint.day}`}</button>
-            : <button type="button" onClick={resetCase} className="aa-btn-primary">Nuevo caso</button>}
+            ? <button type="button" onClick={runDemoCheckpoint} disabled={running} className="aa-press aa-btn-primary disabled:opacity-40">{running ? "Analizando..." : `Ir al dia ${nextDemoCheckpoint.day}`}</button>
+            : <button type="button" onClick={resetCase} className="aa-press aa-btn-primary">Nuevo caso</button>}
         </div>}
         <div aria-label="Paso actual del flujo" className="grid grid-cols-5 gap-1 rounded-xl bg-slate-100 p-1">
           {tabs.map(({ step: target, shortLabel, icon: Icon }) => {
@@ -679,7 +682,7 @@ function ScreenShell({ icon, kicker, title, subtitle, children, hideHeader = fal
 
 function PotatoShowcase({ options, onSelect }: { options: CropOption[]; onSelect: (option: CropOption) => void }) {
   return <div className="grid grid-cols-2 gap-3">
-    {options.map((option) => <button key={option.value} type="button" onClick={() => onSelect(option)} className="group overflow-hidden rounded-[8px] border border-[var(--line-soft)] bg-white text-left shadow-sm transition hover:-translate-y-0.5 hover:border-primary/45 hover:bg-primary/8">
+    {options.map((option, index) => <button key={option.value} type="button" onClick={() => onSelect(option)} style={{ "--i": index } as React.CSSProperties} className="aa-stagger aa-press group overflow-hidden rounded-[8px] border border-[var(--line-soft)] bg-white text-left shadow-sm transition hover:-translate-y-0.5 hover:border-primary/45 hover:bg-primary/8 hover:shadow-lg hover:shadow-primary/10">
       <span className="relative block aspect-[1.08] overflow-hidden bg-slate-50">
         {option.imageSrc && <Image src={option.imageSrc} alt={option.imageAlt ?? option.label} fill sizes="(max-width: 640px) 50vw, 216px" priority={option.value === "canchan"} className="object-cover transition duration-500 group-hover:scale-[1.06]" />}
         <span className="absolute inset-0 bg-[linear-gradient(180deg,transparent_48%,rgba(10,20,12,.48))]" />
@@ -700,10 +703,18 @@ function PhotoPreview({ preview, assessment, running, compact = false }: { previ
   return <div className={cn("relative overflow-hidden rounded-2xl border border-[var(--line-soft)] bg-slate-50", compact ? "min-h-[190px]" : "mb-4 min-h-[280px]")}>
     {/* eslint-disable-next-line @next/next/no-img-element */}
     <img src={preview} alt="Foto bajo revision" className="absolute inset-0 size-full object-contain" />
-    {running && <><div className="absolute inset-0 bg-[linear-gradient(rgba(31,143,77,.08)_1px,transparent_1px),linear-gradient(90deg,rgba(31,143,77,.08)_1px,transparent_1px)] bg-[size:28px_28px]" /><div className="scan-beam absolute left-0 right-0 h-1 bg-primary shadow-[0_0_18px_4px_rgba(31,143,77,.35)]" /></>}
+    {running && <>
+      <div className="absolute inset-0 bg-[linear-gradient(rgba(31,143,77,.08)_1px,transparent_1px),linear-gradient(90deg,rgba(31,143,77,.08)_1px,transparent_1px)] bg-[size:28px_28px]" />
+      <div className="scan-beam absolute left-0 right-0 h-1 bg-primary shadow-[0_0_18px_4px_rgba(31,143,77,.35)]" />
+      <div className="pointer-events-none absolute inset-0 border-2 border-primary/25" />
+      {/* Esquinas de mira, como un visor de camara. */}
+      {["left-2 top-2 border-l-2 border-t-2", "right-2 top-2 border-r-2 border-t-2", "left-2 bottom-2 border-l-2 border-b-2", "right-2 bottom-2 border-r-2 border-b-2"].map((corner) => (
+        <span key={corner} className={cn("pointer-events-none absolute size-5 animate-pulse border-primary", corner)} />
+      ))}
+    </>}
     {assessment?.lesions.map((lesion, index) => {
       const [top, left, bottom, right] = lesion.box;
-      return <div key={`${lesion.label}-${index}`} className="absolute border-2 border-amber-300 bg-amber-300/10" style={{ top: `${top / 10}%`, left: `${left / 10}%`, width: `${(right - left) / 10}%`, height: `${(bottom - top) / 10}%` }} />;
+      return <div key={`${lesion.label}-${index}`} style={{ top: `${top / 10}%`, left: `${left / 10}%`, width: `${(right - left) / 10}%`, height: `${(bottom - top) / 10}%`, "--i": index } as React.CSSProperties} className="aa-pop absolute rounded-sm border-2 border-amber-300 bg-amber-300/10 shadow-[0_0_14px_rgba(252,211,77,.45)]" />;
     })}
     {assessment && <div className="absolute bottom-3 left-3 right-3 rounded-xl bg-white/90 p-3 shadow-sm backdrop-blur"><p className="text-xs text-muted-foreground">Vision: {assessment.lesions.length} manchas</p><p className="font-bold">{assessment.label}</p></div>}
   </div>;
@@ -714,7 +725,7 @@ function AgentThoughts({ events, running, replaying = false }: { events: AgentSt
   return <div className={cn("relative overflow-hidden py-2", replaying && "transition-opacity duration-500")}>
     <div className="pointer-events-none absolute inset-x-4 top-8 h-24 rounded-full bg-[radial-gradient(circle,rgba(31,143,77,.16),transparent_65%)] blur-2xl" />
     <div className="relative mb-4 flex items-center gap-2">
-      <span className="grid size-8 place-items-center rounded-full bg-primary text-white shadow-[0_0_24px_rgba(31,143,77,.32)]"><Sparkles className="size-4" /></span>
+      <span className={cn("relative grid size-8 place-items-center rounded-full bg-primary text-white shadow-[0_0_24px_rgba(31,143,77,.32)]", (running || replaying) && "aa-pulse-ring")}><Sparkles className={cn("size-4", (running || replaying) && "animate-pulse")} /></span>
       <div>
         <p className="text-sm font-bold">Razonamiento IA</p>
         <p className="font-mono-aa text-[10px] uppercase text-muted-foreground">{replaying || running ? "pensando" : "consolidado"}</p>
@@ -723,9 +734,9 @@ function AgentThoughts({ events, running, replaying = false }: { events: AgentSt
     <div className={cn("aa-scroll relative overflow-y-auto pl-4", replaying ? "max-h-[260px]" : "max-h-none")}>
       <span className="absolute bottom-3 left-[23px] top-2 w-px bg-[linear-gradient(180deg,rgba(31,143,77,.08),rgba(31,143,77,.5),rgba(31,143,77,.08))]" />
       <div className="space-y-3">
-        {visible.map((item, index) => <div key={`${item.q}-${index}`} className="animate-thought-in grid grid-cols-[18px_1fr] gap-3">
+        {visible.map((item, index) => <div key={`${item.q}-${index}`} style={{ "--i": index } as React.CSSProperties} className="aa-stagger grid grid-cols-[18px_1fr] gap-3">
           <span className="relative mt-1 grid size-[18px] place-items-center rounded-full bg-white">
-            <span className="size-2.5 rounded-full bg-primary shadow-[0_0_12px_rgba(31,143,77,.55)]" />
+            <span className={cn("size-2.5 rounded-full bg-primary shadow-[0_0_12px_rgba(31,143,77,.55)]", index === visible.length - 1 && (running || replaying) && "animate-ping")} />
           </span>
           <span className="min-w-0 pb-1">
             <span className="block text-xs font-bold text-primary">{item.q}</span>
@@ -778,10 +789,10 @@ function FollowUpPlan({ protocol, nextCheckpoint, running, onRunCheckpoint }: {
     </div>
 
     <div className="aa-scroll grid max-h-[38dvh] gap-1.5 overflow-y-auto">
-      {protocol.rounds.map((round) => {
+      {protocol.rounds.map((round, index) => {
         const done = round.status === "completado";
         const style = round.outcome ? outcomeStyles[round.outcome] : null;
-        return <div key={round.index} className={cn("grid grid-cols-[34px_1fr] gap-2.5 rounded-xl border p-2.5", done ? "border-primary/25 bg-white" : "border-dashed border-[var(--line-soft)] bg-slate-50/60")}>
+        return <div key={round.index} style={{ "--i": index } as React.CSSProperties} className={cn("aa-stagger grid grid-cols-[34px_1fr] gap-2.5 rounded-xl border p-2.5 transition", done ? "border-primary/25 bg-white" : "border-dashed border-[var(--line-soft)] bg-slate-50/60")}>
           <span className={cn("grid h-7 place-items-center rounded-full text-[10px] font-bold", done ? "bg-primary text-white" : "bg-slate-100 text-muted-foreground")}>
             {done ? <Check className="size-3.5" /> : round.dayLabel.replace("Día ", "D")}
           </span>
@@ -799,7 +810,7 @@ function FollowUpPlan({ protocol, nextCheckpoint, running, onRunCheckpoint }: {
     {nextCheckpoint && <div className="rounded-xl border border-primary/20 bg-primary/5 p-2.5">
       <p className="text-[13px] font-bold leading-tight">Proxima revision: dia {nextCheckpoint.day}</p>
       <p className="mt-0.5 text-[11px] leading-snug text-muted-foreground">{nextCheckpoint.caption}. {derived ? "Caso derivado: la foto documenta el avance para el tecnico." : "Se compara contra la revision anterior del mismo foco."}</p>
-      <button type="button" onClick={onRunCheckpoint} disabled={running} className="aa-btn-primary mt-2 flex w-full items-center justify-center gap-2 disabled:opacity-45">
+      <button type="button" onClick={onRunCheckpoint} disabled={running} className="aa-press aa-btn-primary mt-2 flex w-full items-center justify-center gap-2 disabled:opacity-45">
         {running ? <Loader2 className="size-4 animate-spin" /> : <Camera className="size-4" />}
         {running ? "Analizando..." : `Registrar revision del dia ${nextCheckpoint.day}`}
       </button>
