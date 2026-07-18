@@ -22,14 +22,14 @@ function assessBlightRisk(days: DailyForecast[]): string | null {
   if (days.length === 0) return null;
 
   const highRiskDays = days.filter(
-    (d) => d.meanRelativeHumidityPct >= 80 && d.maxTempC >= 15 && d.maxTempC <= 25
+    (d) => d.meanRelativeHumidityPct > 90 && d.maxTempC >= 12 && d.minTempC <= 21
   );
 
   if (highRiskDays.length === 0) {
-    return "Condiciones de los próximos días no favorecen especialmente la propagación de rancha.";
+    return "El pronóstico no supera simultáneamente los rangos de vigilancia usados para posible rancha.";
   }
 
-  return `${highRiskDays.length} de los próximos ${days.length} días tienen humedad y temperatura favorables para la propagación de rancha.`;
+  return `${highRiskDays.length} de los próximos ${days.length} días superan los rangos de humedad y temperatura usados para elevar la vigilancia de posible rancha; esto no confirma enfermedad.`;
 }
 
 export async function getWeatherForecast(params: {

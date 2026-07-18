@@ -1,6 +1,7 @@
 import { decideCase, type CaseDecision, type FarmerContext } from "@/lib/agent/case-policy";
 import { assessPotatoImages, type DetectedLesion, type VisionAssessment } from "@/lib/agent/vision-v2";
 import { getWeatherForecast, type WeatherForecast } from "@/lib/agent/weather";
+import { buildReasoningReport, type ReasoningReport } from "@/lib/agent/reasoning";
 
 export interface AgentInput {
   caseId: string;
@@ -28,6 +29,7 @@ export type AgentStepEvent =
   | { step: "lesion-detection"; status: "done"; data: { lesions: DetectedLesion[] } }
   | { step: "visual-assessment"; status: "done"; data: VisionAssessment }
   | { step: "weather"; status: "done"; data: WeatherForecast }
+  | { step: "reasoning-report"; status: "done"; data: ReasoningReport }
   | { step: "policy"; status: "done"; data: CaseDecision }
   | { step: "error"; message: string };
 
@@ -43,17 +45,18 @@ export function createAnalysisPlan(input: AgentInput): AnalysisPlan {
     availableInputs: [
       "Foto actual de follaje",
       ...(followUp ? ["Foto inicial de referencia"] : []),
-      "Propagación y extensión declaradas por el productor",
+      ...(input.farmer.spread === "no_sabe" ? ["Sin entrevista previa: el agente usará visión primero"] : ["Observación de campo declarada por el productor"]),
       ...(input.latitude !== undefined ? ["Coordenadas GPS"] : []),
     ],
     missingInputs: [
       ...(input.latitude === undefined ? ["GPS: opcional; el análisis visual puede continuar"] : []),
-      ...(input.farmer.priorAction === "no_sabe" ? ["Acción previa: pendiente de confirmar"] : []),
+      ...(followUp && input.farmer.priorAction === "no_sabe" ? ["Acción previa al seguimiento: pendiente de confirmar"] : []),
     ],
     steps: [
       { id: "quality", title: "Validar la evidencia", method: "Medir enfoque, luz, encuadre y visibilidad del follaje.", reason: "No continuar si la foto induce una falsa certeza.", tool: "vision.quality" },
       { id: "detect", title: "Localizar manchas", method: "Detectar hasta 8 lesiones y obtener cajas normalizadas sobre la foto.", reason: "Hacer visible qué píxeles sostienen la evaluación.", tool: "vision.detect" },
-      { id: "differentiate", title: "Hacer diagnóstico diferencial", method: "Comparar solo rancha, alternariosis, sana, otro problema o incierto.", reason: "Mantener el alcance científico v1.", tool: "vision.classify" },
+      { id: "differentiate", title: "Hacer diagnóstico diferencial", method: "Comparar rancha, alternariosis, sana, otro problema o incierto.", reason: "Mantener el alcance científico v1.", tool: "vision.classify" },
+      { id: "reason", title: "Contrastar hipótesis", method: "Cruzar visión, respuestas del productor, variedad, clima y fuentes verificadas.", reason: "Buscar evidencia a favor, en contra, contradicciones y vacíos antes de decidir.", tool: "reasoning.evaluate" },
       ...(followUp ? [{ id: "compare", title: "Comparar seguimiento", method: "Comparar extensión e intensidad aparente con la foto inicial.", reason: "Medir tendencia sin asumir que fotos distintas son comparables.", tool: "vision.compare" }] : []),
       { id: "context", title: "Consultar contexto útil", method: input.latitude !== undefined ? "Consultar pronóstico local por GPS." : "Continuar sin clima y declarar la ausencia.", reason: "Aportar contexto sin convertirlo en un disparador crítico.", tool: input.latitude !== undefined ? "open-meteo.forecast" : "no-tool" },
       { id: "decide", title: "Aplicar política de seguridad", method: "Evaluar umbrales, propagación, extensión y tendencia.", reason: "Emitir acción de hoy, seguimiento o escalamiento auditable.", tool: "policy.decide" },
@@ -76,6 +79,7 @@ export async function* runAgentPipeline(input: AgentInput): AsyncGenerator<Agent
       imageBase64: input.imageBase64,
       baselineImageBase64: input.baselineImageBase64,
       mediaType: input.mediaType,
+      farmer: input.farmer,
     });
   } catch (error) {
     yield { step: "error", message: error instanceof Error ? error.message : "No se pudo evaluar la imagen." };
@@ -88,5 +92,6 @@ export async function* runAgentPipeline(input: AgentInput): AsyncGenerator<Agent
     ? await getWeatherForecast({ latitude: input.latitude, longitude: input.longitude })
     : unavailableWeather;
   yield { step: "weather", status: "done", data: weather };
+  yield { step: "reasoning-report", status: "done", data: buildReasoningReport({ assessment, farmer: input.farmer, weather }) };
   yield { step: "policy", status: "done", data: decideCase({ assessment, farmer: input.farmer, weather, isFollowUp }) };
 }

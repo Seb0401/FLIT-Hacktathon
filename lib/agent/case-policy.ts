@@ -8,6 +8,11 @@ export const HIGH_CONFIDENCE_THRESHOLD = 0.8;
 export type CaseStatus = "necesita_evidencia" | "accion_hoy" | "en_seguimiento" | "escalado" | "controlado";
 export type FarmerContext = {
   symptomDays?: number;
+  crop: "papa" | "no_papa" | "no_sabe";
+  leafSide: "haz" | "enves" | "ambas" | "no_sabe";
+  undersideWhite: "si" | "no" | "no_reviso" | "no_sabe";
+  rings: "si" | "no" | "no_sabe";
+  variety: "canchan" | "serranita" | "otra" | "no_sabe";
   spread: "no_sabe" | "igual" | "aumentando";
   affectedExtent: "no_sabe" | "una_planta" | "varias_plantas" | "gran_parte";
   priorAction: "no_sabe" | "ninguna" | "ya_actuo";
@@ -46,6 +51,16 @@ export function decideCase(params: {
       : "Pronóstico no disponible; la decisión continúa sin inventar datos.",
   ];
 
+  if (assessment.cropMatch === "no_papa" || farmer.crop === "no_papa") {
+    return {
+      status: "escalado", urgency: "hoy", headline: "La imagen no parece corresponder a papa",
+      actionToday: ["No continúes este diagnóstico. Abre un caso con una planta de papa o consulta a un técnico para identificar el cultivo."],
+      nextReviewHours: null, missingEvidence: [], escalationReasons: ["Cultivo fuera del alcance especializado."],
+      rationale: [...rationale, "La visión marcó el cultivo como no compatible con papa."],
+      safetyNote: "Este agente no generaliza recomendaciones a otros cultivos.",
+    };
+  }
+
   if (!assessment.diagnosable || assessment.quality.score < QUALITY_THRESHOLD) {
     return {
       status: "necesita_evidencia", urgency: "hoy",
@@ -54,6 +69,31 @@ export function decideCase(params: {
       missingEvidence: assessment.quality.guidance, escalationReasons: [],
       rationale: [...rationale, "La política se abstiene cuando la imagen no supera la calidad mínima."],
       safetyNote: "No apliques ni repitas un producto basándote únicamente en esta foto.",
+    };
+  }
+
+  const labels = new Set(assessment.lesions.map((lesion) => lesion.label));
+  const mixedPattern = labels.has("rancha_compatible") && labels.has("alternariosis_compatible");
+  const contradictoryPattern =
+    (assessment.classification === "rancha_compatible" && farmer.rings === "si") ||
+    (assessment.classification === "alternariosis_compatible" && farmer.undersideWhite === "si");
+  const undersideResolvedByVision = ["enves", "ambas"].includes(assessment.leafView) && assessment.whiteGrowth !== "incierto";
+  const undersideResolvedByProducer = ["si", "no"].includes(farmer.undersideWhite);
+  const undersideMissing = assessment.classification === "rancha_compatible" && !undersideResolvedByVision && !undersideResolvedByProducer;
+
+  if (mixedPattern || contradictoryPattern) {
+    return {
+      status: "necesita_evidencia", urgency: "hoy", headline: "Hay señales mezcladas; no voy a forzar un diagnóstico",
+      actionToday: [
+        "Toma por separado una foto cercana de cada tipo de mancha.",
+        "Añade una foto del envés de la misma hoja y otra de la planta completa.",
+        "Comparte el resumen con un técnico si las manchas siguen avanzando.",
+      ],
+      nextReviewHours: null,
+      missingEvidence: ["Fotos separadas de las lesiones", "Envés de la hoja afectada"],
+      escalationReasons: [],
+      rationale: [...rationale, "La política detectó evidencia discordante entre rancha y alternariosis."],
+      safetyNote: "Un patrón mixto puede corresponder a lesiones distintas, coinfección o evidencia fotográfica insuficiente.",
     };
   }
 
@@ -119,6 +159,15 @@ export function decideCase(params: {
   }
 
   const highConfidence = assessment.confidence >= HIGH_CONFIDENCE_THRESHOLD;
+  if (undersideMissing && !highConfidence) {
+    return {
+      status: "necesita_evidencia", urgency: "hoy", headline: "La foto del haz no basta para diferenciar la lesión",
+      actionToday: photoInstructions(assessment.quality.issues), nextReviewHours: null,
+      missingEvidence: ["Foto enfocada del envés de la misma hoja"], escalationReasons: [],
+      rationale: [...rationale, "Falta observar el envés y la confianza no supera el umbral alto."],
+      safetyNote: "La pelusilla del envés es una señal discriminante; no cierres la hipótesis sin revisarla.",
+    };
+  }
   return {
     status: "accion_hoy", urgency: "hoy",
     headline: assessment.classification === "rancha_compatible"
@@ -130,11 +179,12 @@ export function decideCase(params: {
         : "Trata esta orientación como preliminar y reúne una segunda foto.",
     ],
     nextReviewHours: 48,
-    missingEvidence: farmer.priorAction === "no_sabe" ? ["Confirmar si ya se realizó alguna acción o aplicación"] : [],
+    missingEvidence: [
+      ...(undersideMissing ? ["Foto enfocada del envés de la misma hoja"] : []),
+      ...(isFollowUp && farmer.priorAction === "no_sabe" ? ["Confirmar qué acción o aplicación se realizó antes del seguimiento"] : []),
+    ],
     escalationReasons: [],
     rationale: [...rationale, highConfidence ? "Supera el umbral de confianza alta." : "Supera el umbral medio, pero no el alto."],
     safetyNote: "No es un diagnóstico confirmado y no reemplaza la inspección de un profesional.",
   };
 }
-
-

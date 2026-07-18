@@ -1,44 +1,107 @@
 "use client";
 
-import { useId, useMemo, useRef, useState } from "react";
+import Image from "next/image";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
 import {
-  AlertTriangle, Camera, Check, ChevronRight, ClipboardList, CloudSun, Download,
-  FileSearch, Leaf, MapPin, RefreshCw, ShieldAlert, Sprout, Upload, UserRoundSearch,
+  Activity,
+  AlertTriangle,
+  CalendarClock,
+  Camera,
+  Check,
+  ChevronRight,
+  ClipboardList,
+  Download,
+  FileQuestion,
+  Leaf,
+  Loader2,
+  LocateFixed,
+  MapPin,
+  MessageCircleQuestion,
+  RotateCcw,
+  SearchCheck,
+  ShieldCheck,
+  Sparkles,
+  Sprout,
+  Upload,
 } from "lucide-react";
-import type { FarmerContext, CaseStatus } from "@/lib/agent/case-policy";
+import { AgentInterview } from "@/components/AgentInterview";
+import { answersToFarmerContext, getNextQuestion, type InterviewAnswers, type InterviewKey } from "@/lib/agent/interview";
+import { buildReasoningReport } from "@/lib/agent/reasoning";
+import { decideCase, type CaseStatus } from "@/lib/agent/case-policy";
+import { buildCropTrackingPlan, type CropTrackingPlan } from "@/lib/agent/crop-tracking";
 import type { AgentStepEvent } from "@/lib/agent/playbook";
 import type { VisionAssessment } from "@/lib/agent/vision-v2";
+import { cn } from "@/lib/utils";
 
 const MAX_FILE_BYTES = 12 * 1024 * 1024;
 const ACCEPTED = ["image/jpeg", "image/png", "image/webp"];
-const STEP_ORDER = ["analysis-plan", "case-opened", "image-quality", "lesion-detection", "visual-assessment", "weather", "policy"] as const;
-const STEP_LABELS = {
-  "analysis-plan": ["Plan de análisis", "Objetivo, herramientas, datos faltantes y condiciones de parada."],
-  "case-opened": ["Caso abierto", "Se crea un expediente para acompañar el seguimiento."],
-  "image-quality": ["Calidad de evidencia", "Enfoque, luz, encuadre y utilidad para continuar."],
-  "lesion-detection": ["Detección de manchas", "Computer vision localiza lesiones y devuelve cajas reales."],
-  "visual-assessment": ["Diagnóstico diferencial", "Rancha, alternariosis, sana, diferente o incierta."],
-  weather: ["Contexto local", "El clima se consulta si compartiste GPS; nunca decide solo."],
-  policy: ["Decisión segura", "Umbrales, acción de hoy, próxima revisión o escalamiento."],
-} as const;
-
+const STORAGE_KEY = "agronomo-autonomo-local-case-v3";
+type MobileStep = "cultivo" | "ubicacion" | "foto" | "revision" | "resultado";
 type Coordinates = { latitude: number; longitude: number };
 type RunSummary = {
   at: string;
   followUp: boolean;
   assessment: VisionAssessment;
   decision: Extract<AgentStepEvent, { step: "policy" }>["data"];
+  reasoning: Extract<AgentStepEvent, { step: "reasoning-report" }>["data"];
 };
 
-const initialFarmer: FarmerContext = {
-  spread: "no_sabe",
-  affectedExtent: "no_sabe",
-  priorAction: "no_sabe",
+type JourneyStep = { day: string; title: string; goal: string; proof: string };
+type LocalModelDecision = { mode: string; headline: string; why: string; nextAction: string; canClose: boolean };
+type StoredCase = {
+  answers: InterviewAnswers;
+  potatoType?: string;
+  manualLocation: string;
+  coords: Coordinates | null;
+  history: RunSummary[];
+  completedTaskIds: string[];
+  simulationIndex: number;
+  followUpMode: boolean;
+  savedAt: string;
 };
 
-function makeCaseId() {
-  return `AA-${new Date().getFullYear()}-${crypto.randomUUID().slice(0, 8).toUpperCase()}`;
-}
+const containmentJourney: JourneyStep[] = [
+  { day: "Dia 1", title: "Abrir caso y contener el foco", goal: "Foto inicial, MCA pendiente y accion segura para hoy.", proof: "Foco marcado, hoja base guardada y tareas asignadas." },
+  { day: "Dia 4", title: "Primer seguimiento", goal: "Revisar la misma planta y comparar si el avance se detuvo.", proof: "Nueva foto del mismo foco y evidencia faltante completa." },
+  { day: "Dia 7", title: "Verificar contencion", goal: "Confirmar que no aparecen manchas nuevas alrededor del foco.", proof: "Criterios de contencion casi completos o derivacion activa." },
+  { day: "Dia X", title: "Cerrar o derivar", goal: "Acompanhar al ingeniero agronomo hasta contener o escalar.", proof: "Plaga contenida en simulacion o caso derivado con historial." },
+];
+
+type PotatoVariety = NonNullable<InterviewAnswers["variety"]>;
+
+type CropOption = {
+  value: string;
+  variety: PotatoVariety;
+  label: string;
+  detail: string;
+  imageSrc?: string;
+  imageAlt?: string;
+  badge: string;
+};
+
+const cropOptions: CropOption[] = [
+  { value: "canchan", variety: "canchan", label: "Canchan", detail: "Muy sembrada en costa y sierra.", imageSrc: "/papas_ui_pack/canchan.png", imageAlt: "Papa Canchan", badge: "Comercial" },
+  { value: "yungay", variety: "otra", label: "Yungay", detail: "Blanca clasica de mercado.", imageSrc: "/papas_ui_pack/yungay.png", imageAlt: "Papa Yungay", badge: "Blanca" },
+  { value: "amarilla", variety: "otra", label: "Amarilla", detail: "Preferida por pulpa dorada.", imageSrc: "/papas_ui_pack/amarilla.png", imageAlt: "Papa Amarilla", badge: "Dorada" },
+  { value: "huayro", variety: "otra", label: "Huayro", detail: "Nativa importante de sierra.", imageSrc: "/papas_ui_pack/huayro.png", imageAlt: "Papa Huayro", badge: "Nativa" },
+];
+
+const visualCropOptions = cropOptions.filter((option) => option.imageSrc);
+const fallbackCropOptions: CropOption[] = [
+  { value: "peruanita", variety: "otra", label: "Peruanita", detail: "Nativa bicolor.", badge: "Nativa" },
+  { value: "serranita", variety: "serranita", label: "Serranita", detail: "INIA 309, resistencia documentada.", badge: "INIA" },
+  { value: "unica", variety: "otra", label: "Unica", detail: "Comercial de amplia adaptacion.", badge: "Comercial" },
+  { value: "no_sabe", variety: "no_sabe", label: "No se la variedad", detail: "Continuar con vision.", badge: "Sin dato" },
+];
+
+const tabs: { step: MobileStep; label: string; shortLabel: string; icon: React.ComponentType<{ className?: string }> }[] = [
+  { step: "cultivo", label: "Cultivo", shortLabel: "Cultivo", icon: Leaf },
+  { step: "ubicacion", label: "Ubicacion", shortLabel: "Lugar", icon: LocateFixed },
+  { step: "foto", label: "Foto", shortLabel: "Foto", icon: Camera },
+  { step: "revision", label: "Revision", shortLabel: "IA", icon: SearchCheck },
+  { step: "resultado", label: "Plan", shortLabel: "Plan", icon: ClipboardList },
+];
+
 
 async function prepareImage(file: File): Promise<{ imageBase64: string; mediaType: "image/jpeg" }> {
   const bitmap = await createImageBitmap(file);
@@ -67,59 +130,283 @@ async function prepareImage(file: File): Promise<{ imageBase64: string; mediaTyp
 function statusLabel(status: CaseStatus) {
   return {
     necesita_evidencia: "Necesita evidencia",
-    accion_hoy: "Acción hoy",
+    accion_hoy: "Accion hoy",
     en_seguimiento: "En seguimiento",
-    escalado: "Derivado a técnico",
+    escalado: "Derivado a tecnico",
     controlado: "Controlado",
   }[status];
 }
 
 function statusTone(status: CaseStatus) {
-  if (status === "escalado") return "border-red-400/35 bg-red-400/10 text-red-300";
-  if (status === "necesita_evidencia") return "border-amber-400/35 bg-amber-400/10 text-amber-300";
-  return "border-primary/30 bg-primary/10 text-primary";
+  if (status === "escalado") return "border-red-200 bg-red-50 text-red-700";
+  if (status === "necesita_evidencia") return "border-amber-200 bg-amber-50 text-amber-700";
+  return "border-primary/20 bg-primary/8 text-primary";
 }
 
-function SelectField({ label, value, onChange, children }: {
-  label: string; value: string; onChange: (value: string) => void; children: React.ReactNode;
-}) {
-  return <label className="grid gap-1.5 text-xs text-muted-foreground">
-    {label}
-    <select value={value} onChange={(event) => onChange(event.target.value)}
-      className="min-h-11 rounded-xl border border-[var(--line-soft)] bg-[#09160f] px-3 text-sm text-foreground outline-none focus:border-primary/50">
-      {children}
-    </select>
-  </label>;
+function cropLabel(value?: string) {
+  return cropOptions.find((option) => option.value === value)?.label ?? "Papa";
 }
 
+function eventNarrative(event: AgentStepEvent) {
+  if (event.step === "analysis-plan") return { q: "Plan", a: event.data.goal };
+  if (event.step === "case-opened") return { q: "Caso", a: `Si. Caso ${event.data.caseId}.` };
+  if (event.step === "image-quality") return { q: "Calidad", a: `Calidad ${Math.round(event.data.score * 100)}%. ${event.data.guidance[0] ?? "La evidencia visual es util."}` };
+  if (event.step === "lesion-detection") return { q: "Manchas", a: `${event.data.lesions.length} regiones localizadas para sostener la revision.` };
+  if (event.step === "visual-assessment") return { q: "Lectura visual", a: `${event.data.label}. Confianza ${Math.round(event.data.confidence * 100)}%; triaje preliminar.` };
+  if (event.step === "weather") return { q: "Contexto", a: event.data.available ? "Si. El clima entra como contexto auxiliar." : "No hay clima disponible; no invento ese dato." };
+  if (event.step === "reasoning-report") return { q: "Revision", a: event.data.contradictions[0] ?? event.data.explanation[1] ?? "No detecte contradicciones mayores." };
+  if (event.step === "policy") return { q: "Accion", a: event.data.headline };
+  return { q: "Error", a: event.message };
+}
+
+function buildLocalModelDecision(params: {
+  decision: Extract<AgentStepEvent, { step: "policy" }>["data"] | null;
+  hasPendingQuestion: boolean;
+  tracking: CropTrackingPlan;
+  simulationIndex: number;
+  historyLength: number;
+}): LocalModelDecision {
+  const { decision, hasPendingQuestion, tracking, simulationIndex, historyLength } = params;
+  const activeDay = containmentJourney[simulationIndex]?.day ?? "Dia 1";
+
+  if (!decision) {
+    return {
+      mode: "esperando_evidencia",
+      headline: "Necesito foto para decidir",
+      why: "Sin evidencia visual no abro una recomendacion operativa.",
+      nextAction: "Tomar foto del foco y ejecutar revision.",
+      canClose: false,
+    };
+  }
+
+  if (hasPendingQuestion) {
+    return {
+      mode: "preguntar_mca",
+      headline: "Antes del reporte: responder MCA",
+      why: "Hay datos de campo que pueden cambiar urgencia, seguimiento o derivacion.",
+      nextAction: "Responder la pregunta activa. Luego recalculo la decision.",
+      canClose: false,
+    };
+  }
+
+  if (decision.status === "escalado") {
+    return {
+      mode: "derivar",
+      headline: "Derivar con historial listo",
+      why: "La politica detecto criterio de riesgo o fuera de alcance.",
+      nextAction: "Compartir fotos, timeline y acciones con el ingeniero agronomo hoy.",
+      canClose: false,
+    };
+  }
+
+  if (simulationIndex >= containmentJourney.length - 1 || tracking.containmentProgress >= 80) {
+    return {
+      mode: "contener",
+      headline: "Plaga contenida o lista para cierre",
+      why: "Los hitos de seguimiento y criterios de cierre estan cubiertos en la simulacion.",
+      nextAction: "Cerrar foco o dejar vigilancia ligera segun criterio del ingeniero.",
+      canClose: true,
+    };
+  }
+
+  return {
+    mode: "acompanar",
+    headline: `${activeDay}: continuar seguimiento`,
+    why: historyLength <= 1 ? "El caso recien tiene linea base; falta observar tendencia." : "La decision depende de comparar el mismo foco en el tiempo.",
+    nextAction: decision.nextReviewHours ? `Programar siguiente foto en ${decision.nextReviewHours} h.` : tracking.tasks[0]?.label ?? "Mantener tareas activas del plan.",
+    canClose: false,
+  };
+}
 export default function Home() {
   const stableId = useId();
-  const [caseId, setCaseId] = useState(() => `AA-CASE-${stableId.replace(/[^a-z0-9]/gi, "").toUpperCase()}`);
+  const [step, setStep] = useState<MobileStep>("cultivo");
+  const caseId = useMemo(() => `AA-CASE-${stableId.replace(/[^a-z0-9]/gi, "").toUpperCase()}`, [stableId]);
   const [file, setFile] = useState<File | null>(null);
   const [preview, setPreview] = useState<string | null>(null);
   const [baselinePreview, setBaselinePreview] = useState<string | null>(null);
   const [baselineBase64, setBaselineBase64] = useState<string | null>(null);
-  const [farmer, setFarmer] = useState<FarmerContext>(initialFarmer);
+  const [answers, setAnswers] = useState<InterviewAnswers>({});
+  const [potatoType, setPotatoType] = useState<string | undefined>();
+  const farmer = useMemo(() => answersToFarmerContext(answers), [answers]);
   const [coords, setCoords] = useState<Coordinates | null>(null);
+  const [manualLocation, setManualLocation] = useState("");
   const [locating, setLocating] = useState(false);
   const [events, setEvents] = useState<AgentStepEvent[]>([]);
   const [history, setHistory] = useState<RunSummary[]>([]);
+  const [completedTaskIds, setCompletedTaskIds] = useState<string[]>([]);
+  const [simulationIndex, setSimulationIndex] = useState(0);
   const [running, setRunning] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [followUpMode, setFollowUpMode] = useState(false);
+  const [reasoningRevealCount, setReasoningRevealCount] = useState(0);
+  const [questionsReady, setQuestionsReady] = useState(false);
+  const [reasoningReplayDone, setReasoningReplayDone] = useState(false);
+  const [storageLoaded, setStorageLoaded] = useState(false);
   const fileRef = useRef<HTMLInputElement>(null);
+  const skipNextStorageSaveRef = useRef(false);
 
-  const planEvent = events.find((event) => event.step === "analysis-plan");
   const assessmentEvent = events.find((event) => event.step === "visual-assessment");
+  const reasoningEvent = events.find((event) => event.step === "reasoning-report");
   const policyEvent = events.find((event) => event.step === "policy");
   const weatherEvent = events.find((event) => event.step === "weather");
   const eventError = events.find((event) => event.step === "error");
-  const analysisPlan = planEvent?.step === "analysis-plan" ? planEvent.data : null;
-  const assessment = assessmentEvent?.step === "visual-assessment" ? assessmentEvent.data : null;
-  const decision = policyEvent?.step === "policy" ? policyEvent.data : null;
+  const latestRun = history.at(-1);
+  const assessment = assessmentEvent?.step === "visual-assessment" ? assessmentEvent.data : latestRun?.assessment ?? null;
+  const reasoning = reasoningEvent?.step === "reasoning-report" ? reasoningEvent.data : latestRun?.reasoning ?? null;
+  const decision = policyEvent?.step === "policy" ? policyEvent.data : latestRun?.decision ?? null;
+  const questionKeys = reasoning?.nextQuestionKeys ?? [];
+  const pendingQuestion = getNextQuestion(answers, questionKeys);
+  const hasPendingAgentQuestion = Boolean(pendingQuestion);
+  const tracking = useMemo(() => buildCropTrackingPlan(history, completedTaskIds), [history, completedTaskIds]);
+  const localModelDecision = useMemo(() => buildLocalModelDecision({
+    decision,
+    hasPendingQuestion: hasPendingAgentQuestion,
+    tracking,
+    simulationIndex,
+    historyLength: history.length,
+  }), [decision, hasPendingAgentQuestion, history.length, simulationIndex, tracking]);
+  const reviewEvents = useMemo(
+    () => events.filter((event) => ["image-quality", "lesion-detection", "visual-assessment", "weather", "reasoning-report", "policy"].includes(event.step)),
+    [events]
+  );
+  const shouldStageQuestions = step === "revision" && !running && Boolean(reasoning) && hasPendingAgentQuestion && !reasoningReplayDone;
 
-  const completedSteps = useMemo(() => new Set(events.filter((event) => event.step !== "error").map((event) => event.step)), [events]);
-  const activeStep = STEP_ORDER.find((step) => !completedSteps.has(step));
+  useEffect(() => {
+    const restoreTimer = window.setTimeout(() => {
+      try {
+        const raw = window.localStorage.getItem(STORAGE_KEY);
+        if (raw) {
+          const saved = JSON.parse(raw) as StoredCase;
+          setAnswers(saved.answers ?? {});
+          setPotatoType(saved.potatoType);
+          setManualLocation(saved.manualLocation ?? "");
+          setCoords(saved.coords ?? null);
+          setHistory(saved.history ?? []);
+          setCompletedTaskIds(saved.completedTaskIds ?? []);
+          setSimulationIndex(saved.simulationIndex ?? 0);
+          setFollowUpMode(saved.followUpMode ?? false);
+          if (saved.history?.length) setStep("resultado");
+          else if (saved.potatoType) setStep("foto");
+        }
+      } catch {
+        window.localStorage.removeItem(STORAGE_KEY);
+      } finally {
+        setStorageLoaded(true);
+      }
+    }, 0);
+
+    return () => window.clearTimeout(restoreTimer);
+  }, []);
+
+  useEffect(() => {
+    if (!storageLoaded) return;
+    if (skipNextStorageSaveRef.current) {
+      skipNextStorageSaveRef.current = false;
+      window.localStorage.removeItem(STORAGE_KEY);
+      return;
+    }
+    const payload: StoredCase = {
+      answers,
+      potatoType,
+      manualLocation,
+      coords,
+      history,
+      completedTaskIds,
+      simulationIndex,
+      followUpMode,
+      savedAt: new Date().toISOString(),
+    };
+    window.localStorage.setItem(STORAGE_KEY, JSON.stringify(payload));
+  }, [answers, completedTaskIds, coords, followUpMode, history, manualLocation, potatoType, simulationIndex, storageLoaded]);
+
+  useEffect(() => {
+    if (!shouldStageQuestions) return;
+
+    let nextIndex = 0;
+    const interval = window.setInterval(() => {
+      nextIndex += 1;
+      setReasoningRevealCount(Math.min(nextIndex, reviewEvents.length));
+      if (nextIndex >= reviewEvents.length) {
+        window.clearInterval(interval);
+        window.setTimeout(() => {
+          setQuestionsReady(true);
+          setReasoningReplayDone(true);
+        }, 900);
+      }
+    }, 820);
+
+    return () => window.clearInterval(interval);
+  }, [reviewEvents.length, shouldStageQuestions]);
+
+  function answerQuestion(key: InterviewKey, value: string) {
+    const nextAnswers = { ...answers, [key]: value };
+    setAnswers(nextAnswers);
+    if (!assessment || weatherEvent?.step !== "weather") return;
+    const nextFarmer = answersToFarmerContext(nextAnswers);
+    const nextReasoning = buildReasoningReport({ assessment, farmer: nextFarmer, weather: weatherEvent.data });
+    const nextDecision = decideCase({ assessment, farmer: nextFarmer, weather: weatherEvent.data, isFollowUp: followUpMode });
+    const nextPendingQuestion = getNextQuestion(nextAnswers, nextReasoning.nextQuestionKeys);
+    setEvents((current) => current.map((event) => {
+      if (event.step === "reasoning-report") return { ...event, data: nextReasoning };
+      if (event.step === "policy") return { ...event, data: nextDecision };
+      return event;
+    }));
+    setHistory((current) => current.map((run, index) =>
+      index === current.length - 1 ? { ...run, reasoning: nextReasoning, decision: nextDecision } : run
+    ));
+    if (!nextPendingQuestion) setStep("resultado");
+  }
+
+  function toggleTask(taskId: string) {
+    setCompletedTaskIds((current) =>
+      current.includes(taskId) ? current.filter((id) => id !== taskId) : [...current, taskId]
+    );
+  }
+
+  function advanceSimulation() {
+    setSimulationIndex((current) => {
+      const next = Math.min(containmentJourney.length - 1, current + 1);
+      if (next === containmentJourney.length - 1) setCompletedTaskIds(tracking.tasks.map((task) => task.id));
+      return next;
+    });
+  }
+
+  function resetCase() {
+    if (preview && preview !== baselinePreview) URL.revokeObjectURL(preview);
+    if (baselinePreview && baselinePreview !== preview) URL.revokeObjectURL(baselinePreview);
+    skipNextStorageSaveRef.current = true;
+    window.localStorage.removeItem(STORAGE_KEY);
+    setFile(null);
+    setPreview(null);
+    setBaselinePreview(null);
+    setBaselineBase64(null);
+    setAnswers({});
+    setPotatoType(undefined);
+    setManualLocation("");
+    setCoords(null);
+    setLocating(false);
+    setEvents([]);
+    setHistory([]);
+    setCompletedTaskIds([]);
+    setSimulationIndex(0);
+    setRunning(false);
+    setError(null);
+    setFollowUpMode(false);
+    setReasoningRevealCount(0);
+    setQuestionsReady(false);
+    setReasoningReplayDone(false);
+    if (fileRef.current) fileRef.current.value = "";
+    setStep("cultivo");
+  }
+
+
+  function selectCrop(option: CropOption) {
+    setPotatoType(option.value);
+    setAnswers((current) => ({ ...current, crop: "papa", variety: option.variety }));
+    setError(null);
+    setStep("ubicacion");
+    setTimeout(locate, 120);
+  }
 
   function chooseFile(next: File | null) {
     setError(null);
@@ -133,13 +420,30 @@ export default function Home() {
   }
 
   function locate() {
-    if (!navigator.geolocation) return setError("Este navegador no permite obtener GPS.");
+    if (!navigator.geolocation) {
+      setError("Este navegador no permite obtener GPS. Puedes colocar la ubicacion manual.");
+      setLocating(false);
+      return;
+    }
     setLocating(true);
     navigator.geolocation.getCurrentPosition(
-      ({ coords: value }) => { setCoords({ latitude: value.latitude, longitude: value.longitude }); setLocating(false); },
-      () => { setError("No se pudo obtener GPS. Puedes continuar sin ubicación."); setLocating(false); },
+      ({ coords: value }) => {
+        setCoords({ latitude: value.latitude, longitude: value.longitude });
+        setLocating(false);
+        setStep("foto");
+      },
+      () => {
+        setError("No se pudo obtener GPS. Puedes continuar con ubicacion manual.");
+        setLocating(false);
+      },
       { enableHighAccuracy: true, timeout: 10000, maximumAge: 60000 }
     );
+  }
+
+  function useManualLocation() {
+    setCoords(null);
+    setLocating(false);
+    setStep("foto");
   }
 
   async function analyze() {
@@ -147,20 +451,28 @@ export default function Home() {
     setRunning(true);
     setError(null);
     setEvents([]);
+    setReasoningRevealCount(0);
+    setQuestionsReady(false);
+    setReasoningReplayDone(false);
+    setStep("revision");
     try {
       const prepared = await prepareImage(file);
       const response = await fetch("/api/agent", {
-        method: "POST", headers: { "Content-Type": "application/json" },
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          caseId, ...prepared, baselineImageBase64: followUpMode ? baselineBase64 ?? undefined : undefined,
-          ...(coords ?? {}), farmer,
+          caseId,
+          ...prepared,
+          baselineImageBase64: followUpMode ? baselineBase64 ?? undefined : undefined,
+          ...(coords ?? {}),
+          farmer,
         }),
       });
       if (!response.ok) {
         const payload = await response.json().catch(() => null) as { error?: string } | null;
-        throw new Error(payload?.error ?? "No se pudo iniciar el análisis.");
+        throw new Error(payload?.error ?? "No se pudo iniciar el analisis.");
       }
-      if (!response.body) throw new Error("El servidor no inició el flujo.");
+      if (!response.body) throw new Error("El servidor no inicio el flujo.");
       const reader = response.body.getReader();
       const decoder = new TextDecoder();
       let buffer = "";
@@ -180,228 +492,352 @@ export default function Home() {
         }
       }
       const visual = received.find((event) => event.step === "visual-assessment");
+      const investigation = received.find((event) => event.step === "reasoning-report");
       const policy = received.find((event) => event.step === "policy");
-      if (visual?.step === "visual-assessment" && policy?.step === "policy") {
-        setHistory((previous) => [...previous, { at: new Date().toISOString(), followUp: followUpMode, assessment: visual.data, decision: policy.data }]);
+      if (visual?.step === "visual-assessment" && investigation?.step === "reasoning-report" && policy?.step === "policy") {
+        setHistory((previous) => [...previous, { at: new Date().toISOString(), followUp: followUpMode, assessment: visual.data, decision: policy.data, reasoning: investigation.data }]);
+        setCompletedTaskIds([]);
+        setSimulationIndex(0);
         if (!baselineBase64) {
           setBaselineBase64(prepared.imageBase64);
           setBaselinePreview(preview);
         }
+        if (!getNextQuestion(answers, investigation.data.nextQuestionKeys)) setStep("resultado");
       }
     } catch (reason) {
-      setError(reason instanceof Error ? reason.message : "Ocurrió un error inesperado.");
+      setError(reason instanceof Error ? reason.message : "Ocurrio un error inesperado.");
     } finally {
       setRunning(false);
     }
   }
 
   function beginFollowUp() {
+    setSimulationIndex((current) => Math.max(current, 1));
     setFollowUpMode(true);
     setFile(null);
     setPreview(null);
     setEvents([]);
+    setReasoningRevealCount(0);
+    setQuestionsReady(false);
+    setReasoningReplayDone(false);
     setError(null);
-    window.scrollTo({ top: 0, behavior: "smooth" });
-  }
-
-  function newCase() {
-    if (preview) URL.revokeObjectURL(preview);
-    if (baselinePreview && baselinePreview !== preview) URL.revokeObjectURL(baselinePreview);
-    setCaseId(makeCaseId()); setFile(null); setPreview(null); setBaselinePreview(null); setBaselineBase64(null);
-    setFarmer(initialFarmer); setCoords(null); setEvents([]); setHistory([]); setFollowUpMode(false); setError(null);
+    setStep("foto");
   }
 
   function downloadReport() {
     if (!history.length) return;
     const lines = [
-      "AGRÓNOMO AUTÓNOMO — RESUMEN PARA TÉCNICO", `Caso: ${caseId}`,
-      `Generado: ${new Date().toLocaleString("es-PE")}`, "Cultivo: papa", "",
+      "AGRONOMO AUTONOMO - RESUMEN PARA TECNICO",
+      `Caso: ${caseId}`,
+      `Generado: ${new Date().toLocaleString("es-PE")}`,
+      `Tipo de papa: ${cropLabel(potatoType)}`,
+      manualLocation ? `Ubicacion manual: ${manualLocation}` : coords ? `GPS: ${coords.latitude.toFixed(5)}, ${coords.longitude.toFixed(5)}` : "Ubicacion: no compartida",
+      "",
+      "LLM LOCAL SIMULADO",
+      `Decision: ${localModelDecision.headline}`,
+      `Razon: ${localModelDecision.why}`,
+      `Siguiente accion: ${localModelDecision.nextAction}`,
+      "",
+      "PLAN DEL AGENTE",
+      ...containmentJourney.map((item, index) => `${index <= simulationIndex ? "[x]" : "[ ]"} ${item.day}: ${item.title} - ${item.goal}`),
+      "",
+      "SEGUIMIENTO DEL CULTIVO",
+      `Fase: ${tracking.phaseLabel}`,
+      `Progreso de contencion: ${tracking.containmentProgress}%`,
+      `Proxima revision: ${tracking.nextReviewLabel}`,
+      `Resumen: ${tracking.summary}`,
+      "",
+      "TAREAS",
+      ...(tracking.tasks.length ? tracking.tasks.map((task) => `- [${task.status === "hecho" ? "x" : " "}] ${task.label} (${task.due})`) : ["- Sin tareas pendientes"]),
+      "",
+      "CRITERIOS DE CONTENCION",
+      ...tracking.criteria.map((criterion) => `- [${criterion.met ? "x" : " "}] ${criterion.label}`),
+      "",
       ...history.flatMap((run, index) => [
-        `EVALUACIÓN ${index + 1} — ${run.followUp ? "seguimiento" : "inicial"}`,
-        `Fecha: ${new Date(run.at).toLocaleString("es-PE")}`,
-        `Clasificación visual: ${run.assessment.label}`,
-        `Confianza del modelo: ${Math.round(run.assessment.confidence * 100)}% (no equivale a precisión científica)`,
-        `Calidad de imagen: ${Math.round(run.assessment.quality.score * 100)}%`,
-        `Observado: ${run.assessment.observations.join("; ") || "sin detalle"}`,
+        `EVALUACION ${index + 1} - ${run.followUp ? "seguimiento" : "inicial"}`,
+        `Clasificacion visual: ${run.assessment.label}`,
         `Estado: ${statusLabel(run.decision.status)}`,
-        `Acción: ${run.decision.actionToday.join(" | ")}`,
-        `Escalamiento: ${run.decision.escalationReasons.join("; ") || "no activado"}`, "",
+        `Accion: ${run.decision.actionToday.join(" | ")}`,
+        `Evidencia faltante: ${run.reasoning.recommendedEvidence.join("; ") || "ninguna critica"}`,
+        "",
       ]),
-      "Contexto declarado por productor:",
-      `Propagación: ${farmer.spread}; extensión: ${farmer.affectedExtent}; acción previa: ${farmer.priorAction}.`,
-      coords ? `GPS: ${coords.latitude.toFixed(5)}, ${coords.longitude.toFixed(5)}` : "GPS: no compartido",
-      "", "LIMITACIÓN: triaje visual preliminar. No confirma enfermedad ni prescribe productos o dosis.",
+      "LIMITACION: triaje visual preliminar. No confirma enfermedad ni prescribe productos o dosis.",
     ];
     const url = URL.createObjectURL(new Blob([lines.join("\n")], { type: "text/plain;charset=utf-8" }));
-    const link = document.createElement("a"); link.href = url; link.download = `${caseId}-resumen-tecnico.txt`; link.click(); URL.revokeObjectURL(url);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = `${caseId}-resumen-tecnico.txt`;
+    link.click();
+    URL.revokeObjectURL(url);
   }
 
-  return <div className="min-h-screen bg-background">
-    <header className="sticky top-0 z-50 border-b border-[var(--line-soft)] bg-[rgba(7,16,11,.9)] backdrop-blur-xl">
-      <div className="mx-auto flex max-w-[1450px] flex-wrap items-center justify-between gap-3 px-4 py-3 sm:px-6">
-        <div className="flex items-center gap-3">
-          <div className="grid size-11 place-items-center rounded-2xl border border-primary/25 bg-primary/10 text-primary"><Leaf /></div>
-          <div><h1 className="font-heading text-xl font-bold tracking-tight sm:text-2xl">Agrónomo Autónomo</h1>
-            <p className="text-xs text-primary">Papa · posible rancha · seguimiento hasta resolver</p></div>
-        </div>
-        <div className="flex items-center gap-2">
-          <span className="hidden rounded-full border border-[var(--line-soft)] px-3 py-1.5 font-mono-aa text-xs text-muted-foreground sm:inline">{caseId || "Abriendo caso…"}</span>
-          <button onClick={newCase} className="aa-btn-secondary inline-flex items-center gap-2 text-xs"><RefreshCw className="size-4" /> Nuevo caso</button>
-          <button onClick={downloadReport} disabled={!history.length} className="aa-btn-primary inline-flex items-center gap-2 text-xs disabled:opacity-40"><Download className="size-4" /> Resumen</button>
-        </div>
-      </div>
-    </header>
 
-    <main className="mx-auto max-w-[1450px] px-4 py-5 sm:px-6">
-      <section className="mb-5 grid gap-3 md:grid-cols-[1fr_auto] md:items-end">
-        <div><p className="mb-1 text-xs font-bold uppercase tracking-[.2em] text-primary">{followUpMode ? "Seguimiento del caso" : "Nueva alerta en la parcela"}</p>
-          <h2 className="font-heading text-2xl font-bold tracking-tight sm:text-4xl">
-            {followUpMode ? "¿La misma planta está mejorando?" : "Toma una foto. Te digo qué hacer hoy."}
-          </h2>
-          <p className="mt-2 max-w-2xl text-sm text-muted-foreground">No confirmamos una enfermedad desde una foto. Evaluamos evidencia, explicamos la incertidumbre y te avisamos cuándo debe intervenir un técnico.</p>
-        </div>
-        {decision && <span className={`w-fit rounded-full border px-4 py-2 text-sm font-bold ${statusTone(decision.status)}`}>{statusLabel(decision.status)}</span>}
+  return (
+    <>
+      <main className="relative mx-auto flex h-dvh max-h-dvh w-full max-w-md flex-col overflow-hidden bg-background text-foreground shadow-xl shadow-slate-900/10 sm:my-4 sm:h-[calc(100dvh-2rem)] sm:max-h-[calc(100dvh-2rem)] sm:border sm:border-[var(--line-soft)]">
+      <section className="aa-scroll min-h-0 flex-1 overflow-y-auto px-4 pb-4 pt-14">
+        {step === "cultivo" && <ScreenShell icon={<Leaf className="size-7" />} kicker="Cultivo" title="Tipo de papa" subtitle="Elige la variedad para ajustar el analisis.">
+          <PotatoShowcase options={visualCropOptions} onSelect={selectCrop} />
+          <div className="mt-4 grid grid-cols-2 gap-3">
+            {fallbackCropOptions.map((option) => <button key={option.value} type="button" onClick={() => selectCrop(option)} className="group rounded-[8px] border border-[var(--line-soft)] bg-white p-3 text-left transition hover:border-primary/40 hover:bg-primary/8">
+              <span className="mb-3 inline-flex rounded-full border border-white/10 bg-slate-50 px-2.5 py-1 text-[10px] font-bold uppercase text-muted-foreground group-hover:border-primary/25 group-hover:text-primary">{option.badge}</span>
+              <span className="block text-base font-bold">{option.label}</span>
+              <span className="mt-1 block text-xs leading-snug text-muted-foreground">{option.detail}</span>
+            </button>)}
+          </div>
+        </ScreenShell>}
+
+        {step === "ubicacion" && <ScreenShell icon={locating ? <Loader2 className="size-7 animate-spin" /> : <LocateFixed className="size-7" />} kicker="Ubicacion" title="Ubicacion" subtitle="GPS o ubicacion manual.">
+          <div className="rounded-xl border border-[var(--line-soft)] bg-white p-5 text-center">
+            <div className="mx-auto grid size-20 place-items-center rounded-full border border-primary/20 bg-primary/8 text-primary">
+              {locating ? <Loader2 className="size-9 animate-spin" /> : coords ? <Check className="size-9" /> : <MapPin className="size-9" />}
+            </div>
+            <p className="mt-4 font-bold">{coords ? "GPS listo" : locating ? "Ubicacion" : "Sin GPS"}</p>
+            <p className="mt-2 text-sm text-muted-foreground">{coords ? `${coords.latitude.toFixed(5)}, ${coords.longitude.toFixed(5)}` : "Puedes continuar sin coordenadas."}</p>
+          </div>
+          <label className="mt-5 block text-sm font-bold" htmlFor="manual-location">Ubicacion manual</label>
+          <input id="manual-location" value={manualLocation} onChange={(event) => setManualLocation(event.target.value)} placeholder="Huancayo, Junin" className="mt-2 w-full rounded-xl border border-[var(--line-soft)] bg-white px-4 py-3 text-sm outline-none focus:border-primary/50" />
+        </ScreenShell>}
+
+        {step === "foto" && <ScreenShell icon={<Camera className="size-7" />} kicker={followUpMode ? "Seguimiento" : "Foto"} title={followUpMode ? "Fotografia la misma planta" : "Sube una hoja"} subtitle="Buena luz, una hoja visible.">
+          <button type="button" onClick={() => fileRef.current?.click()} className="relative h-[clamp(220px,42dvh,330px)] w-full overflow-hidden rounded-xl border border-dashed border-primary/35 bg-slate-50">
+            {preview ? <>
+              {/* eslint-disable-next-line @next/next/no-img-element */}
+              <img src={preview} alt="Foto del cultivo para revision" className="absolute inset-0 size-full object-contain" />
+              <span className="absolute bottom-3 left-3 right-3 rounded-xl bg-white/90 px-3 py-2 text-sm font-bold text-foreground shadow-sm backdrop-blur">Foto lista</span>
+            </> : <span className="grid h-full place-items-center p-6 text-center"><span><span className="mx-auto mb-4 grid size-16 place-items-center rounded-full bg-primary/10 text-primary"><Upload className="size-7" /></span><span className="block text-lg font-bold">Tomar foto</span><span className="mt-2 block text-sm text-muted-foreground">JPEG, PNG o WebP</span></span></span>}
+          </button>
+          <input ref={fileRef} type="file" accept={ACCEPTED.join(",")} capture="environment" className="hidden" onChange={(event) => chooseFile(event.target.files?.[0] ?? null)} />
+        </ScreenShell>}
+
+        {step === "revision" && <ScreenShell icon={running ? <Loader2 className="size-7 animate-spin" /> : questionsReady ? <MessageCircleQuestion className="size-7" /> : <SearchCheck className="size-7" />} kicker={questionsReady ? "MCA" : "Razonamiento IA"} title={running ? "Analizando evidencia" : questionsReady ? "Preguntas necesarias" : "Razonamiento listo"} subtitle={questionsReady ? "Solo falta el contexto que cambia la decision." : "El agente cruza vision, clima y politica de caso antes de preguntar."} hideHeader>
+          <div className="grid gap-3">
+            {!questionsReady && <>
+              {preview && <PhotoPreview preview={preview} assessment={assessment} running={running} compact={shouldStageQuestions} />}
+              <AgentThoughts events={shouldStageQuestions ? reviewEvents.slice(0, reasoningRevealCount) : reviewEvents.length ? reviewEvents : events} running={running} replaying={shouldStageQuestions} />
+            </>}
+            {questionsReady && <AgentInterview answers={answers} onAnswer={answerQuestion} questionKeys={questionKeys} hasAnalysis={Boolean(reasoning)} disabled={running} compact />}
+          </div>
+        </ScreenShell>}
+
+        {step === "resultado" && <ScreenShell icon={<ClipboardList className="size-7" />} kicker="Acompanamiento" title={decision?.headline ?? "Plan de contencion"} subtitle="Dia 1, Dia 4, Dia 7 y Dia X: el agente acompana al ingeniero hasta contener o derivar.">
+          {decision && <div className="space-y-4">
+            <span className={cn("inline-flex rounded-full border px-3 py-1.5 text-xs font-bold", statusTone(decision.status))}>{statusLabel(decision.status)} - {decision.urgency.replace("_", " ")}</span>
+            <ol className="grid gap-3">
+              {decision.actionToday.map((action, index) => <li key={action} className="aa-inner grid grid-cols-[34px_1fr] gap-3 p-3"><span className="grid size-8 place-items-center rounded-full bg-primary/15 font-bold text-primary">{index + 1}</span><span className="pt-1 text-sm leading-snug">{action}</span></li>)}
+            </ol>
+            <div className="rounded-xl border border-amber-200 bg-amber-50 p-3 text-sm text-amber-800">{decision.safetyNote}</div>
+            {reasoning && <AgentThoughts events={events.filter((event) => ["visual-assessment", "reasoning-report", "policy"].includes(event.step))} running={false} />}
+            <AgentInterview answers={answers} onAnswer={answerQuestion} questionKeys={questionKeys} hasAnalysis={Boolean(reasoning)} disabled={running} />
+            <LocalModelCard decision={localModelDecision} />
+            <TrackingCenter tracking={tracking} simulationIndex={simulationIndex} onAdvanceSimulation={advanceSimulation} onToggleTask={toggleTask} />
+          </div>}
+        </ScreenShell>}
+
+        {(error || eventError) && <div role="alert" className="mt-5 flex gap-3 rounded-xl border border-red-200 bg-red-50 p-4 text-sm text-red-700"><AlertTriangle className="size-5 shrink-0 text-red-200" />{error ?? (eventError?.step === "error" ? eventError.message : "")}</div>}
       </section>
 
-      <div className="grid gap-5 lg:grid-cols-[minmax(0,1.05fr)_minmax(340px,.7fr)]">
-        <div className="space-y-5">
-          <section className="panel-border panel-glow overflow-hidden rounded-2xl bg-card">
-            <div className="grid sm:grid-cols-[minmax(0,1fr)_300px]">
-              <div className="relative min-h-[340px] bg-[#061008]">
-                {preview ? <>
-                  <div className="flex min-h-[340px] items-center justify-center">
-                    <div className="relative inline-block max-w-full">
-                      {/* eslint-disable-next-line @next/next/no-img-element */}
-                      <img src={preview} alt="Foto del follaje de papa para evaluar" className="block max-h-[620px] max-w-full object-contain" />
-                      {running && <><div className="absolute inset-0 bg-[linear-gradient(rgba(82,213,111,.08)_1px,transparent_1px),linear-gradient(90deg,rgba(82,213,111,.08)_1px,transparent_1px)] bg-[size:28px_28px]" /><div className="scan-beam absolute left-0 right-0 h-1 bg-primary shadow-[0_0_24px_6px_rgba(82,213,111,.5)]" /></>}
-                      {assessment?.lesions.map((lesion, index) => {
-                        const [top, left, bottom, right] = lesion.box;
-                        return <div key={`${lesion.label}-${index}`} className="absolute border-2 border-amber-300 bg-amber-300/10 shadow-[0_0_16px_rgba(240,201,74,.35)]"
-                          style={{ top: `${top / 10}%`, left: `${left / 10}%`, width: `${(right - left) / 10}%`, height: `${(bottom - top) / 10}%` }}>
-                          <span className="absolute -top-6 left-[-2px] whitespace-nowrap rounded-t bg-amber-300 px-1.5 py-1 font-mono-aa text-[9px] font-bold text-[#07100b]">
-                            {lesion.label} · {Math.round(lesion.confidence * 100)}%
-                          </span>
-                        </div>;
-                      })}
-                    </div>
-                  </div>
-                  {assessment && <div className="absolute bottom-4 left-4 right-4 rounded-xl border border-white/10 bg-black/75 p-3 backdrop-blur">
-                    <p className="text-xs text-muted-foreground">Computer vision · {assessment.lesions.length} manchas localizadas</p>
-                    <p className="font-bold">{assessment.label}</p>
-                    <p className="mt-1 text-xs text-primary">Confianza {Math.round(assessment.confidence * 100)}% · calidad {Math.round(assessment.quality.score * 100)}%</p>
-                  </div>}
-                </> : <button onClick={() => fileRef.current?.click()} className="absolute inset-0 grid w-full place-items-center p-8 text-center">
-                  <div><div className="mx-auto mb-4 grid size-16 place-items-center rounded-full border border-dashed border-primary/40 bg-primary/10 text-primary"><Camera className="size-7" /></div>
-                    <p className="text-lg font-bold">{followUpMode ? "Fotografía la misma planta" : "Sube una foto de una hoja afectada"}</p>
-                    <p className="mt-2 text-sm text-muted-foreground">Buena luz · lesión enfocada · JPEG, PNG o WebP</p></div>
-                </button>}
-                <input ref={fileRef} type="file" accept={ACCEPTED.join(",")} capture="environment" className="hidden" onChange={(event) => chooseFile(event.target.files?.[0] ?? null)} />
-              </div>
-
-              <div className="space-y-4 border-l border-[var(--line-soft)] p-4">
-                <div><p className="text-xs font-bold uppercase tracking-wider text-primary">Lo que tú sabes</p><p className="mt-1 text-xs text-muted-foreground">Puedes dejar “no sé”. No te pedimos interpretar la enfermedad.</p></div>
-                <SelectField label="¿Las manchas están aumentando?" value={farmer.spread} onChange={(spread) => setFarmer({ ...farmer, spread: spread as FarmerContext["spread"] })}>
-                  <option value="no_sabe">No sé</option><option value="igual">Se ven igual</option><option value="aumentando">Sí, están aumentando</option>
-                </SelectField>
-                <SelectField label="¿Cuánto cultivo está afectado?" value={farmer.affectedExtent} onChange={(affectedExtent) => setFarmer({ ...farmer, affectedExtent: affectedExtent as FarmerContext["affectedExtent"] })}>
-                  <option value="no_sabe">No sé</option><option value="una_planta">Una planta</option><option value="varias_plantas">Varias plantas</option><option value="gran_parte">Gran parte de la parcela</option>
-                </SelectField>
-                <SelectField label="¿Ya hiciste algo?" value={farmer.priorAction} onChange={(priorAction) => setFarmer({ ...farmer, priorAction: priorAction as FarmerContext["priorAction"] })}>
-                  <option value="no_sabe">No sé / prefiero decir luego</option><option value="ninguna">Todavía no</option><option value="ya_actuo">Sí, ya hice una acción</option>
-                </SelectField>
-                <button onClick={locate} disabled={locating} className="aa-btn-secondary flex w-full items-center justify-center gap-2 text-xs">
-                  <MapPin className="size-4" /> {locating ? "Buscando GPS…" : coords ? "GPS añadido" : "Añadir GPS (opcional)"}
-                </button>
-                <button onClick={() => fileRef.current?.click()} className="aa-btn-secondary flex w-full items-center justify-center gap-2 text-xs"><Upload className="size-4" /> {preview ? "Cambiar foto" : "Elegir foto"}</button>
-                <button onClick={analyze} disabled={!file || running} className="aa-btn-primary flex w-full items-center justify-center gap-2 disabled:opacity-40">
-                  <Sprout className="size-4" /> {running ? "Evaluando…" : followUpMode ? "Comparar seguimiento" : "Abrir y evaluar caso"}
-                </button>
-              </div>
-            </div>
-          </section>
-
-          {analysisPlan && <section className="panel-border panel-glow rounded-2xl bg-card p-5">
-            <div className="flex flex-wrap items-start justify-between gap-3">
-              <div><p className="text-xs font-bold uppercase tracking-[.18em] text-primary">Plan creado antes del análisis</p>
-                <h3 className="mt-1 font-heading text-xl font-bold">Misión del agente</h3>
-                <p className="mt-2 max-w-3xl text-sm leading-relaxed text-muted-foreground">{analysisPlan.goal}</p>
-              </div>
-              <span className="rounded-full border border-primary/25 bg-primary/10 px-3 py-1.5 text-xs font-bold text-primary">
-                {analysisPlan.mode === "seguimiento" ? "Modo seguimiento" : "Evaluación inicial"}
-              </span>
-            </div>
-            <div className="mt-5 grid gap-3 md:grid-cols-2">
-              {analysisPlan.steps.map((step, index) => <div key={step.id} className="aa-inner grid grid-cols-[34px_1fr] gap-3 p-3">
-                <span className="grid size-8 place-items-center rounded-full bg-primary/15 font-mono-aa text-xs font-bold text-primary">{index + 1}</span>
-                <div><div className="flex flex-wrap items-center gap-2"><p className="text-sm font-bold">{step.title}</p><code className="rounded bg-black/25 px-1.5 py-0.5 text-[9px] text-primary">{step.tool}</code></div>
-                  <p className="mt-1 text-xs text-muted-foreground">{step.method}</p><p className="mt-1 text-[11px] text-muted-foreground/70">Por qué: {step.reason}</p></div>
-              </div>)}
-            </div>
-            <details className="mt-4 rounded-xl border border-[var(--line-soft)] p-3 text-xs text-muted-foreground">
-              <summary className="cursor-pointer font-bold text-foreground">Datos y condiciones de parada</summary>
-              <div className="mt-3 grid gap-3 sm:grid-cols-2"><div><p className="font-bold text-primary">Disponible</p><ul className="mt-1 list-disc pl-4">{analysisPlan.availableInputs.map((item) => <li key={item}>{item}</li>)}</ul></div>
-                <div><p className="font-bold text-amber-300">El agente se detiene si…</p><ul className="mt-1 list-disc pl-4">{analysisPlan.stopConditions.map((item) => <li key={item}>{item}</li>)}</ul></div></div>
-            </details>
-          </section>}
-
-          {(error || eventError) && <div role="alert" className="flex gap-3 rounded-xl border border-red-400/30 bg-red-400/10 p-4 text-sm"><AlertTriangle className="size-5 shrink-0 text-red-300" />{error ?? (eventError?.step === "error" ? eventError.message : "")}</div>}
-
-          {decision && <section className="panel-border panel-glow rounded-2xl bg-card p-5">
-            <div className="flex flex-wrap items-start justify-between gap-3">
-              <div><p className="text-xs font-bold uppercase tracking-wider text-primary">Tu siguiente acción</p><h3 className="mt-1 font-heading text-2xl font-bold">{decision.headline}</h3></div>
-              <span className={`rounded-full border px-3 py-1.5 text-xs font-bold ${statusTone(decision.status)}`}>{decision.urgency.replace("_", " ")}</span>
-            </div>
-            <ol className="mt-5 grid gap-3">
-              {decision.actionToday.map((action, index) => <li key={action} className="grid grid-cols-[34px_1fr] items-start gap-3 rounded-xl border border-[var(--line-soft)] bg-black/10 p-3">
-                <span className="grid size-8 place-items-center rounded-full bg-primary/15 font-bold text-primary">{index + 1}</span><span className="pt-1 text-sm">{action}</span>
-              </li>)}
-            </ol>
-            <div className="mt-4 flex items-start gap-2 rounded-xl bg-amber-400/8 p-3 text-xs text-muted-foreground"><ShieldAlert className="size-4 shrink-0 text-amber-300" /><span>{decision.safetyNote}</span></div>
-            {decision.escalationReasons.length > 0 && <div className="mt-4"><p className="text-xs font-bold uppercase text-red-300">Por qué se derivó</p><ul className="mt-2 list-disc space-y-1 pl-5 text-sm text-muted-foreground">{decision.escalationReasons.map((reason) => <li key={reason}>{reason}</li>)}</ul></div>}
-            {decision.nextReviewHours && <button onClick={beginFollowUp} className="aa-btn-primary mt-5 inline-flex w-full items-center justify-center gap-2 sm:w-auto">
-              Registrar seguimiento en {decision.nextReviewHours} h <ChevronRight className="size-4" />
-            </button>}
-          </section>}
+      <footer className="shrink-0 space-y-3 border-t border-[var(--line-soft)] bg-white/95 p-3 backdrop-blur-xl">
+        {step === "ubicacion" && <div className="grid gap-2">
+          <button type="button" onClick={useManualLocation} className="aa-btn-secondary w-full">Usar ubicacion manual</button>
+          <button type="button" onClick={locate} disabled={locating} className="text-xs font-bold text-muted-foreground disabled:opacity-40">Reintentar GPS</button>
+        </div>}
+        {step === "foto" && <button type="button" onClick={analyze} disabled={!file || running} className="aa-btn-primary flex w-full items-center justify-center gap-2 disabled:opacity-40"><Sprout className="size-4" />Analizar</button>}
+        {step === "revision" && <button type="button" onClick={() => setStep(decision && !hasPendingAgentQuestion ? "resultado" : "foto")} disabled={(running && !decision) || hasPendingAgentQuestion} className="aa-btn-primary flex w-full items-center justify-center gap-2 disabled:opacity-40">{running ? "Analizando..." : hasPendingAgentQuestion ? "Responder preguntas" : decision ? "Ver resultado" : "Cambiar foto"}<ChevronRight className="size-4" /></button>}
+        {step === "resultado" && <div className="grid grid-cols-2 gap-2">
+          <button type="button" onClick={downloadReport} disabled={!history.length} className="aa-btn-secondary disabled:opacity-40"><Download className="mr-2 inline size-4" />Resumen</button>
+          <button type="button" onClick={beginFollowUp} disabled={!decision?.nextReviewHours} className="aa-btn-primary disabled:opacity-40">Seguimiento</button>
+        </div>}
+        <div aria-label="Paso actual del flujo" className="grid grid-cols-5 gap-1 rounded-xl bg-slate-100 p-1">
+          {tabs.map(({ step: target, shortLabel, icon: Icon }) => {
+            const active = step === target;
+            return <div key={target} aria-current={active ? "step" : undefined} className={cn("grid min-h-14 place-items-center gap-1 rounded-[8px] px-1 py-2 text-[10px] font-bold", active ? "bg-white text-primary shadow-sm" : "text-muted-foreground opacity-55")}>
+              <Icon className="size-4" />
+              <span className="truncate">{shortLabel}</span>
+            </div>;
+          })}
         </div>
+      </footer>
+      </main>
+      <button type="button" onClick={resetCase} title="Reset debug" aria-label="Reset debug" className="fixed bottom-4 right-4 z-[100] grid size-8 place-items-center rounded-full border border-slate-200 bg-white/85 text-slate-400 shadow-md backdrop-blur transition hover:text-slate-700">
+        <RotateCcw className="size-3.5" />
+      </button>
+    </>
+  );
+}
 
-        <aside className="space-y-5">
-          <section className="panel-border rounded-2xl bg-card p-4">
-            <div className="flex items-center justify-between"><div><p className="text-xs font-bold uppercase tracking-wider text-primary">Trazabilidad</p><h3 className="font-heading text-lg font-bold">Cómo decide el agente</h3></div><FileSearch className="text-primary" /></div>
-            <div className="mt-4 space-y-2">
-              {STEP_ORDER.map((step, index) => {
-                const done = completedSteps.has(step); const active = running && activeStep === step;
-                return <div key={step} className={`grid grid-cols-[32px_1fr] gap-3 rounded-xl border p-3 ${done ? "border-primary/25 bg-primary/5" : active ? "border-amber-300/30 bg-amber-300/5" : "border-[var(--line-soft)] opacity-55"}`}>
-                  <span className={`grid size-8 place-items-center rounded-full text-xs font-bold ${done ? "bg-primary text-[#061008]" : "bg-white/5"}`}>{done ? <Check className="size-4" /> : index + 1}</span>
-                  <div><p className="text-sm font-bold">{STEP_LABELS[step][0]}</p><p className="mt-1 text-xs leading-relaxed text-muted-foreground">{STEP_LABELS[step][1]}</p></div>
-                </div>;
-              })}
-            </div>
-          </section>
-
-          {assessment && <section className="panel-border rounded-2xl bg-card p-4">
-            <p className="text-xs font-bold uppercase tracking-wider text-primary">Evidencia visible</p><p className="mt-1 text-xs text-muted-foreground">{assessment.lesions.length} manchas localizadas con coordenadas del modelo.</p>
-            <div className="mt-3 grid grid-cols-2 gap-2">
-              <div className="aa-inner p-3"><p className="text-[10px] text-muted-foreground">CALIDAD</p><p className="font-heading text-2xl font-bold">{Math.round(assessment.quality.score * 100)}%</p></div>
-              <div className="aa-inner p-3"><p className="text-[10px] text-muted-foreground">CONFIANZA</p><p className="font-heading text-2xl font-bold">{Math.round(assessment.confidence * 100)}%</p></div>
-            </div>
-            <ul className="mt-3 space-y-2 text-sm text-muted-foreground">{assessment.observations.map((item) => <li key={item} className="flex gap-2"><Check className="mt-0.5 size-4 shrink-0 text-primary" />{item}</li>)}</ul>
-            {assessment.comparison && <div className="mt-3 rounded-xl border border-primary/20 bg-primary/5 p-3"><p className="text-xs text-muted-foreground">Comparación con foto inicial</p><p className="font-bold capitalize">{assessment.comparison.change.replace("_", " ")}</p></div>}
-          </section>}
-
-          <section className="panel-border rounded-2xl bg-card p-4">
-            <div className="flex items-center gap-2"><ClipboardList className="size-5 text-primary" /><h3 className="font-bold">Historial del caso</h3></div>
-            {history.length ? <div className="mt-3 space-y-2">{history.map((run, index) => <div key={run.at} className="aa-inner p-3">
-              <div className="flex justify-between gap-2"><p className="text-sm font-bold">{index + 1}. {run.followUp ? "Seguimiento" : "Evaluación inicial"}</p><span className="text-[10px] text-muted-foreground">{new Date(run.at).toLocaleTimeString("es-PE", { hour: "2-digit", minute: "2-digit" })}</span></div>
-              <p className="mt-1 text-xs text-muted-foreground">{run.assessment.label}</p><p className="mt-1 text-xs font-bold text-primary">{statusLabel(run.decision.status)}</p>
-            </div>)}</div> : <div className="mt-3 rounded-xl border border-dashed border-[var(--line-soft)] p-4 text-center text-xs text-muted-foreground"><UserRoundSearch className="mx-auto mb-2 size-5" />La primera evaluación aparecerá aquí.</div>}
-          </section>
-
-          {weatherEvent?.step === "weather" && <div className="flex items-center gap-3 rounded-xl border border-[var(--line-soft)] bg-card p-3 text-xs text-muted-foreground"><CloudSun className="size-5 text-sky-300" />{weatherEvent.data.available ? "Pronóstico de 7 días consultado como contexto auxiliar." : "Clima no consultado o no disponible; no se inventó el dato."}</div>}
-        </aside>
+function ScreenShell({ icon, kicker, title, subtitle, children, hideHeader = false }: { icon: React.ReactNode; kicker: string; title: string; subtitle: string; children: React.ReactNode; hideHeader?: boolean }) {
+  return <div>
+    {!hideHeader && <div className="mb-4 flex items-start gap-3">
+      <div className="grid size-10 shrink-0 place-items-center rounded-[8px] border border-primary/15 bg-primary/8 text-primary">{icon}</div>
+      <div className="min-w-0 flex-1">
+        <p className="text-[10px] font-bold uppercase tracking-wider text-primary">{kicker}</p>
+        <h2 className="mt-1 font-heading text-xl font-bold leading-tight tracking-normal">{title}</h2>
+        <p className="mt-1 text-sm leading-snug text-muted-foreground">{subtitle}</p>
       </div>
-    </main>
-    <footer className="mx-auto flex max-w-[1450px] flex-col gap-1 px-6 pb-6 pt-2 text-xs text-muted-foreground sm:flex-row sm:justify-between">
-      <span>Triaje visual preliminar · no reemplaza a un ingeniero agrónomo.</span><span>Solo papa · posible rancha · v1</span>
-    </footer>
+    </div>}
+    {children}
   </div>;
 }
+
+function PotatoShowcase({ options, onSelect }: { options: CropOption[]; onSelect: (option: CropOption) => void }) {
+  return <div className="grid grid-cols-2 gap-3">
+    {options.map((option) => <button key={option.value} type="button" onClick={() => onSelect(option)} className="group overflow-hidden rounded-[8px] border border-[var(--line-soft)] bg-white text-left shadow-sm transition hover:-translate-y-0.5 hover:border-primary/45 hover:bg-primary/8">
+      <span className="relative block aspect-[1.08] overflow-hidden bg-slate-50">
+        {option.imageSrc && <Image src={option.imageSrc} alt={option.imageAlt ?? option.label} fill sizes="(max-width: 640px) 50vw, 216px" priority={option.value === "canchan"} className="object-cover transition duration-500 group-hover:scale-[1.06]" />}
+        <span className="absolute inset-0 bg-[linear-gradient(180deg,transparent_48%,rgba(10,20,12,.48))]" />
+        <span className="absolute left-2 top-2 rounded-full border border-white/60 bg-white/85 px-2 py-1 text-[9px] font-bold uppercase text-foreground backdrop-blur">{option.badge}</span>
+      </span>
+      <span className="block p-2.5">
+        <span className="flex items-center justify-between gap-2">
+          <span className="min-w-0 truncate text-base font-bold">{option.label}</span>
+          <ChevronRight className="size-4 shrink-0 text-primary" />
+        </span>
+        <span className="mt-1 block min-h-8 text-xs leading-snug text-muted-foreground">{option.detail}</span>
+      </span>
+    </button>)}
+  </div>;
+}
+
+function PhotoPreview({ preview, assessment, running, compact = false }: { preview: string; assessment: VisionAssessment | null; running: boolean; compact?: boolean }) {
+  return <div className={cn("relative overflow-hidden rounded-2xl border border-[var(--line-soft)] bg-slate-50", compact ? "min-h-[190px]" : "mb-4 min-h-[280px]")}>
+    {/* eslint-disable-next-line @next/next/no-img-element */}
+    <img src={preview} alt="Foto bajo revision" className="absolute inset-0 size-full object-contain" />
+    {running && <><div className="absolute inset-0 bg-[linear-gradient(rgba(31,143,77,.08)_1px,transparent_1px),linear-gradient(90deg,rgba(31,143,77,.08)_1px,transparent_1px)] bg-[size:28px_28px]" /><div className="scan-beam absolute left-0 right-0 h-1 bg-primary shadow-[0_0_18px_4px_rgba(31,143,77,.35)]" /></>}
+    {assessment?.lesions.map((lesion, index) => {
+      const [top, left, bottom, right] = lesion.box;
+      return <div key={`${lesion.label}-${index}`} className="absolute border-2 border-amber-300 bg-amber-300/10" style={{ top: `${top / 10}%`, left: `${left / 10}%`, width: `${(right - left) / 10}%`, height: `${(bottom - top) / 10}%` }} />;
+    })}
+    {assessment && <div className="absolute bottom-3 left-3 right-3 rounded-xl bg-white/90 p-3 shadow-sm backdrop-blur"><p className="text-xs text-muted-foreground">Vision: {assessment.lesions.length} manchas</p><p className="font-bold">{assessment.label}</p></div>}
+  </div>;
+}
+
+function AgentThoughts({ events, running, replaying = false }: { events: AgentStepEvent[]; running: boolean; replaying?: boolean }) {
+  const visible = events.map(eventNarrative);
+  return <div className={cn("relative overflow-hidden py-2", replaying && "transition-opacity duration-500")}>
+    <div className="pointer-events-none absolute inset-x-4 top-8 h-24 rounded-full bg-[radial-gradient(circle,rgba(31,143,77,.16),transparent_65%)] blur-2xl" />
+    <div className="relative mb-4 flex items-center gap-2">
+      <span className="grid size-8 place-items-center rounded-full bg-primary text-white shadow-[0_0_24px_rgba(31,143,77,.32)]"><Sparkles className="size-4" /></span>
+      <div>
+        <p className="text-sm font-bold">Razonamiento IA</p>
+        <p className="font-mono-aa text-[10px] uppercase text-muted-foreground">{replaying || running ? "pensando" : "consolidado"}</p>
+      </div>
+    </div>
+    <div className={cn("aa-scroll relative overflow-y-auto pl-4", replaying ? "max-h-[260px]" : "max-h-none")}>
+      <span className="absolute bottom-3 left-[23px] top-2 w-px bg-[linear-gradient(180deg,rgba(31,143,77,.08),rgba(31,143,77,.5),rgba(31,143,77,.08))]" />
+      <div className="space-y-3">
+        {visible.map((item, index) => <div key={`${item.q}-${index}`} className="animate-thought-in grid grid-cols-[18px_1fr] gap-3">
+          <span className="relative mt-1 grid size-[18px] place-items-center rounded-full bg-white">
+            <span className="size-2.5 rounded-full bg-primary shadow-[0_0_12px_rgba(31,143,77,.55)]" />
+          </span>
+          <span className="min-w-0 pb-1">
+            <span className="block text-xs font-bold text-primary">{item.q}</span>
+            <span className="mt-1 block text-sm leading-snug text-muted-foreground">{item.a}</span>
+          </span>
+        </div>)}
+        {running && <div className="grid grid-cols-[18px_1fr] gap-3 text-sm text-primary">
+          <span className="relative mt-0.5 grid size-[18px] place-items-center rounded-full bg-white"><Loader2 className="size-4 animate-spin" /></span>
+          <span className="pt-0.5 font-bold">Revisando...</span>
+        </div>}
+        {!running && visible.length === 0 && <div className="grid grid-cols-[18px_1fr] gap-3 text-sm text-muted-foreground">
+          <span className="relative mt-0.5 grid size-[18px] place-items-center rounded-full bg-white"><FileQuestion className="size-4" /></span>
+          <span className="pt-0.5">Sin eventos aun.</span>
+        </div>}
+      </div>
+    </div>
+  </div>;
+}
+function LocalModelCard({ decision, compact = false }: { decision: LocalModelDecision; compact?: boolean }) {
+  return <section className={cn("rounded-xl border border-primary/20 bg-primary/5", compact ? "p-3" : "p-4")}>
+    <div className="flex items-start gap-3">
+      <div className="grid size-9 shrink-0 place-items-center rounded-xl bg-primary text-white"><Sparkles className="size-4" /></div>
+      <div className="min-w-0 flex-1">
+        <div className="flex items-center justify-between gap-2">
+          <p className="text-[10px] font-bold uppercase tracking-wider text-primary">Motor de decision</p>
+          <span className="rounded-full bg-white px-2 py-1 text-[10px] font-bold text-muted-foreground">{decision.mode}</span>
+        </div>
+        <h2 className={cn("mt-1 font-heading font-bold leading-tight", compact ? "text-base" : "text-xl")}>{decision.headline}</h2>
+        <p className="mt-1 text-xs leading-snug text-muted-foreground">{decision.why}</p>
+        <div className="mt-3 rounded-lg bg-white p-2 text-xs text-muted-foreground">
+          <b className="text-foreground">Decision:</b> {decision.nextAction}
+        </div>
+      </div>
+    </div>
+  </section>;
+}
+function TrackingCenter({ tracking, simulationIndex, onAdvanceSimulation, onToggleTask }: { tracking: CropTrackingPlan; simulationIndex: number; onAdvanceSimulation: () => void; onToggleTask: (taskId: string) => void }) {
+  return <section className="rounded-xl border border-[var(--line-soft)] bg-white p-4">
+    <div className="flex items-start justify-between gap-3">
+      <div>
+        <p className="text-[11px] font-bold uppercase tracking-wider text-primary">Seguimiento</p>
+        <h2 className="mt-1 font-heading text-xl font-bold leading-tight">{tracking.phaseLabel}</h2>
+        <p className="mt-1 text-sm leading-snug text-muted-foreground">{tracking.summary}</p>
+      </div>
+      <div className="grid size-12 shrink-0 place-items-center rounded-2xl border border-primary/25 bg-primary/10 text-primary">
+        <Activity className="size-5" />
+      </div>
+    </div>
+
+    <div className="mt-4 rounded-xl border border-primary/15 bg-primary/5 p-3">
+      <div className="flex items-center justify-between gap-3">
+        <div>
+          <p className="text-sm font-bold">Ruta para simular</p>
+          <p className="mt-1 text-xs text-muted-foreground">Avanza la demo hasta el Dia X.</p>
+        </div>
+      </div>
+      <div className="mt-3 grid gap-2">
+        {containmentJourney.map((item, index) => {
+          const done = index < simulationIndex;
+          const active = index === simulationIndex;
+          return <div key={item.day} className={cn("grid grid-cols-[48px_1fr] gap-3 rounded-xl border p-3", done ? "border-primary/25 bg-white" : active ? "border-primary/45 bg-white" : "border-[var(--line-soft)] bg-white/60 opacity-70")}>
+            <span className={cn("grid h-9 place-items-center rounded-full text-[11px] font-bold", done ? "bg-primary text-white" : active ? "bg-primary/10 text-primary" : "bg-slate-100 text-muted-foreground")}>{done ? <Check className="size-4" /> : item.day.replace("Dia ", "D")}</span>
+            <span className="min-w-0">
+              <span className="block text-sm font-bold leading-tight">{item.title}</span>
+              <span className="mt-1 block text-xs leading-snug text-muted-foreground">{item.goal}</span>
+              {active && <span className="mt-2 block rounded-lg bg-slate-50 px-2 py-1 text-[11px] text-muted-foreground">Prueba esperada: {item.proof}</span>}
+            </span>
+          </div>;
+        })}
+      </div>
+      <button type="button" onClick={onAdvanceSimulation} disabled={simulationIndex >= containmentJourney.length - 1} className="aa-btn-primary mt-3 flex w-full items-center justify-center gap-2 disabled:opacity-45">
+        {simulationIndex >= containmentJourney.length - 1 ? "Plaga contenida en simulacion" : `Simular ${containmentJourney[simulationIndex + 1]?.day}`}
+        <ChevronRight className="size-4" />
+      </button>
+    </div>
+
+    <div className="mt-4 grid grid-cols-2 gap-3">
+      <div className="aa-inner p-3">
+        <div className="flex items-center gap-2 text-primary"><ShieldCheck className="size-4" /><p className="text-[10px] font-bold uppercase">Contencion</p></div>
+        <p className="mt-2 font-heading text-3xl font-bold">{tracking.containmentProgress}%</p>
+      </div>
+      <div className="aa-inner p-3">
+        <div className="flex items-center gap-2 text-primary"><CalendarClock className="size-4" /><p className="text-[10px] font-bold uppercase">Proxima</p></div>
+        <p className="mt-2 text-sm font-bold leading-tight">{tracking.nextReviewLabel}</p>
+      </div>
+    </div>
+
+    {tracking.tasks.length > 0 && <div className="mt-4">
+      <p className="text-sm font-bold">Tareas</p>
+      <div className="mt-2 grid gap-2">
+        {tracking.tasks.map((task) => <button key={task.id} type="button" onClick={() => onToggleTask(task.id)} className={cn("aa-inner flex items-start gap-3 p-3 text-left transition", task.status === "hecho" && "border-primary/30 bg-primary/8")}>
+          <span className={cn("mt-0.5 grid size-6 shrink-0 place-items-center rounded-full border text-[10px]", task.status === "hecho" ? "border-primary bg-primary text-white" : "border-slate-300 text-muted-foreground")}>{task.status === "hecho" ? <Check className="size-3.5" /> : task.priority[0].toUpperCase()}</span>
+          <span className="min-w-0"><span className="block text-sm font-bold leading-snug">{task.label}</span><span className="mt-1 block text-xs text-muted-foreground">{task.due} - prioridad {task.priority}</span></span>
+        </button>)}
+      </div>
+    </div>}
+
+    <div className="mt-4">
+      <p className="text-sm font-bold">Cierre del foco</p>
+      <div className="mt-2 grid gap-2">
+        {tracking.criteria.map((criterion) => <div key={criterion.id} className="flex items-center gap-2 rounded-xl border border-[var(--line-soft)] px-3 py-2 text-sm text-muted-foreground">
+          {criterion.met ? <Check className="size-4 text-primary" /> : <span className="size-4 rounded-full border border-slate-300" />}
+          {criterion.label}
+        </div>)}
+      </div>
+    </div>
+  </section>;
+}
+
+
+
+

@@ -19,7 +19,12 @@ function validInput(value: unknown): value is AgentInput {
   return typeof v.caseId === "string" && v.caseId.length >= 6 && v.caseId.length <= 80 &&
     validImage(v.imageBase64) && (v.baselineImageBase64 === undefined || validImage(v.baselineImageBase64)) &&
     typeof v.mediaType === "string" && MEDIA.has(v.mediaType) && coordsValid &&
-    Boolean(v.farmer && ["no_sabe", "igual", "aumentando"].includes(v.farmer.spread) &&
+    Boolean(v.farmer && ["papa", "no_papa", "no_sabe"].includes(v.farmer.crop) &&
+      ["haz", "enves", "ambas", "no_sabe"].includes(v.farmer.leafSide) &&
+      ["si", "no", "no_reviso", "no_sabe"].includes(v.farmer.undersideWhite) &&
+      ["si", "no", "no_sabe"].includes(v.farmer.rings) &&
+      ["canchan", "serranita", "otra", "no_sabe"].includes(v.farmer.variety) &&
+      ["no_sabe", "igual", "aumentando"].includes(v.farmer.spread) &&
       ["no_sabe", "una_planta", "varias_plantas", "gran_parte"].includes(v.farmer.affectedExtent) &&
       ["no_sabe", "ninguna", "ya_actuo"].includes(v.farmer.priorAction));
 }

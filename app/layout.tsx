@@ -21,8 +21,8 @@ const spaceMono = Space_Mono({
 });
 
 export const metadata: Metadata = {
-  title: "Agrónomo Autónomo",
-  description: "De una foto de hoja de papa a un plan de acción agronómico y económico.",
+  title: "Agronomo Autonomo",
+  description: "Triaje visual de papa desde una foto.",
 };
 
 export default function RootLayout({
@@ -33,9 +33,10 @@ export default function RootLayout({
   return (
     <html
       lang="es"
-      className={`${dmSans.variable} ${spaceGrotesk.variable} ${spaceMono.variable} dark h-full antialiased`}
+      className={`${dmSans.variable} ${spaceGrotesk.variable} ${spaceMono.variable} h-full antialiased`}
     >
       <body className="flex min-h-full flex-col">{children}</body>
     </html>
   );
 }
+

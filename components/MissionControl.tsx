@@ -10,6 +10,7 @@ const labels: Record<Exclude<AgentStepEvent["step"], "error">, string> = {
   "lesion-detection": "Detección de manchas",
   "visual-assessment": "Triaje visual",
   weather: "Contexto local",
+  "reasoning-report": "Contraste de hipótesis",
   policy: "Decisión segura",
 };
 

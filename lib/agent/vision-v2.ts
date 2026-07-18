@@ -1,5 +1,6 @@
 import { GoogleGenAI, Type } from "@google/genai";
 import { buildPotatoVisualScopePrompt } from "@/lib/data/potato-visual-scope";
+import type { FarmerContext } from "@/lib/agent/case-policy";
 
 const VISION_MODEL = process.env.GEMINI_VISION_MODEL ?? "gemini-3.5-flash";
 export type VisualClassification = "rancha_compatible" | "alternariosis_compatible" | "sana" | "otro_problema" | "incierto";
@@ -11,6 +12,9 @@ export interface DetectedLesion {
 export interface VisionAssessment {
   diagnosable: boolean;
   quality: { score: number; issues: string[]; guidance: string[] };
+  cropMatch: "papa" | "no_papa" | "incierto";
+  leafView: "haz" | "enves" | "ambas" | "incierto";
+  whiteGrowth: "visible" | "no_visible" | "incierto";
   lesions: DetectedLesion[];
   classification: VisualClassification;
   label: string;
@@ -25,7 +29,7 @@ Alcance permitido:
 ${buildPotatoVisualScopePrompt()}
 
 Reglas:
-- Primero localiza cada mancha o lesión visible en la IMAGEN ACTUAL.
+- Primero decide si el follaje es compatible con papa y qué lado de la hoja se observa.\n- Detecta visualmente anillos concéntricos y pelusilla blanca; no preguntes al usuario si la imagen ya los resuelve.\n- Primero localiza cada mancha o lesión visible en la IMAGEN ACTUAL.
 - Devuelve cajas ajustadas como [ymin, xmin, ymax, xmax], normalizadas de 0 a 1000 respecto a la imagen completa.
 - No dibujes una caja si no hay una lesión visible. Máximo 8 cajas, ordenadas por relevancia.
 - Nunca confirmes una enfermedad. Usa solo las categorías exactas del esquema.
@@ -42,13 +46,16 @@ const SCHEMA = {
   type: Type.OBJECT,
   properties: {
     diagnosable: { type: Type.BOOLEAN },
+    cropMatch: { type: Type.STRING, enum: ["papa", "no_papa", "incierto"] },
+    leafView: { type: Type.STRING, enum: ["haz", "enves", "ambas", "incierto"] },
+    whiteGrowth: { type: Type.STRING, enum: ["visible", "no_visible", "incierto"] },
     quality: { type: Type.OBJECT, properties: {
       score: { type: Type.NUMBER },
       issues: { type: Type.ARRAY, items: { type: Type.STRING } },
       guidance: { type: Type.ARRAY, items: { type: Type.STRING } },
     }, required: ["score", "issues", "guidance"] },
     lesions: { type: Type.ARRAY, items: { type: Type.OBJECT, properties: {
-      label: { type: Type.STRING },
+      label: { type: Type.STRING, enum: ["rancha_compatible", "alternariosis_compatible", "lesion_incierta"] },
       box: { type: Type.ARRAY, items: { type: Type.NUMBER } },
       confidence: { type: Type.NUMBER },
     }, required: ["label", "box", "confidence"] } },
@@ -62,7 +69,7 @@ const SCHEMA = {
       evidence: { type: Type.ARRAY, items: { type: Type.STRING } },
     }, required: ["change", "evidence"] },
   },
-  required: ["diagnosable", "quality", "lesions", "classification", "label", "confidence", "observations", "limitations", "comparison"],
+  required: ["diagnosable", "quality", "cropMatch", "leafView", "whiteGrowth", "lesions", "classification", "label", "confidence", "observations", "limitations", "comparison"],
 };
 
 const clamp = (value: unknown) => typeof value === "number" && Number.isFinite(value) ? Math.min(0.99, Math.max(0, value)) : 0;
@@ -94,6 +101,9 @@ function parseAssessment(text: string): VisionAssessment {
   return {
     diagnosable: value.diagnosable === true,
     quality: { score: clamp(quality.score), issues: strings(quality.issues), guidance: strings(quality.guidance) },
+    cropMatch: (["papa", "no_papa", "incierto"].includes(String(value.cropMatch)) ? value.cropMatch : "incierto") as VisionAssessment["cropMatch"],
+    leafView: (["haz", "enves", "ambas", "incierto"].includes(String(value.leafView)) ? value.leafView : "incierto") as VisionAssessment["leafView"],
+    whiteGrowth: (["visible", "no_visible", "incierto"].includes(String(value.whiteGrowth)) ? value.whiteGrowth : "incierto") as VisionAssessment["whiteGrowth"],
     lesions: parseLesions(value.lesions),
     classification,
     label: typeof value.label === "string" ? value.label : "Evidencia incierta",
@@ -111,6 +121,7 @@ export async function assessPotatoImages(params: {
   imageBase64: string;
   mediaType: "image/jpeg" | "image/png" | "image/webp";
   baselineImageBase64?: string;
+  farmer: FarmerContext;
 }): Promise<VisionAssessment> {
   if (!process.env.GEMINI_API_KEY) throw new Error("Falta configurar GEMINI_API_KEY en .env.local.");
   const ai = new GoogleGenAI({ apiKey: process.env.GEMINI_API_KEY });
@@ -123,7 +134,8 @@ export async function assessPotatoImages(params: {
     );
   }
   contents.push({ inlineData: { mimeType: params.mediaType, data: params.imageBase64 } });
-  contents.push({ text: params.baselineImageBase64 ? "Evalúa la foto actual, localiza manchas y compárala con la referencia." : "Localiza las manchas y evalúa esta foto inicial de follaje de papa." });
+  contents.push({ text: `CONTEXTO DECLARADO POR EL PRODUCTOR (no lo presentes como evidencia visual): ${JSON.stringify(params.farmer)}` });
+  contents.push({ text: params.baselineImageBase64 ? "Evalúa la foto actual, localiza manchas y compárala con la referencia. Contrasta sin ocultar discordancias con el contexto declarado." : "Localiza las manchas y evalúa esta foto inicial de follaje de papa. Contrasta sin ocultar discordancias con el contexto declarado." });
   const response = await ai.models.generateContent({ model: VISION_MODEL, contents, config: {
     systemInstruction: SYSTEM_PROMPT,
     responseMimeType: "application/json",

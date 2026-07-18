@@ -1,48 +1,42 @@
-# Agrónomo Autónomo — plan de implementación v1
+# Agrónomo Autónomo — arquitectura del agente
 
-## Resultado de la inspección
+## Objetivo
 
-El repositorio ya contenía una interfaz Next.js, una ruta SSE, visión con Gemini, clima con
-Open-Meteo, calendario fenológico y un snapshot de mercado. El flujo existente terminaba en una
-recomendación económica y no conservaba un caso ni permitía comparar seguimientos.
+Gestionar un caso de posible rancha en papa desde la fotografía inicial hasta observar mejoría,
+mantener vigilancia o derivar a un técnico.
 
-No se encontraron `docs/plagas_papa_peru.md`, el PDF de razonamiento, papers, datasets de imágenes
-ni fixtures científicos. Por ello la v1 no prescribe productos, dosis o calendarios de aplicación.
-El contexto meteorológico es informativo y no activa por sí solo una decisión crítica.
+## Bucle autónomo
 
-## Alcance definitivo
+1. **Planificar:** parte de la foto y publica objetivo, herramientas, razones y condiciones de parada.
+2. **Percibir primero:** infiere cultivo visible, lado de la hoja, pelusilla, anillos y lesiones mediante visión multimodal.
+3. **Preguntar lo mínimo:** solo solicita datos que la foto no puede contener; combina avance y extensión en una pregunta de campo.
+4. **Investigar:** mantiene cuatro hipótesis: rancha, alternariosis, sana y otro problema.
+5. **Contrastar:** separa evidencia visual, declarada, meteorológica y científica; busca evidencia en
+   contra y contradicciones.
+6. **Decidir:** una política determinista emite abstención, acción, seguimiento o escalamiento.
+7. **Recalcular sin repetir visión:** cada respuesta actualiza hipótesis y decisión localmente.
+8. **Replanificar:** identifica la siguiente mejor foto o dato y compara seguimientos con la referencia.
+9. **Comunicar:** muestra una explicación resumida y auditable, no razonamiento interno oculto.
 
-- Un cultivo: papa.
-- Una sospecha principal: rancha o tizón tardío (*Phytophthora infestans*).
-- Diferencial visual mínimo: alternariosis, hoja sana, otra afección y foto no evaluable.
-- Caso en memoria durante la sesión: apertura, análisis inicial, acción de hoy, seguimiento y
-  escalamiento o control.
-- En seguimiento se envían al modelo la foto inicial y la nueva.
-- Política determinista separada del modelo generativo.
-- Resumen técnico descargable para un profesional.
+## Componentes
 
-## Arquitectura y política
+- `lib/data/late-blight-knowledge.ts`: afirmaciones y fuentes verificadas.
+- `lib/agent/interview.ts`: entrevista adaptativa.
+- `lib/agent/vision-v2.ts`: calidad, cajas, diferencial y comparación.
+- `lib/agent/reasoning.ts`: hipótesis, evidencia, contradicciones y vacíos.
+- `lib/agent/case-policy.ts`: umbrales y transiciones de estado.
+- `lib/agent/playbook.ts`: orquestación SSE.
+- `app/page.tsx`: expediente móvil e historial.
 
-1. El navegador comprime la foto y abre un identificador de caso.
-2. Antes de ejecutar herramientas, el agente emite por SSE un plan completo con objetivo, entradas, pasos, herramientas, razones y condiciones de parada.
-3. `/api/agent` valida tamaño, tipo y contexto, y transmite los eventos SSE.
-4. Gemini localiza hasta ocho manchas con cajas `[ymin, xmin, ymax, xmax]` normalizadas de 0 a 1000 y devuelve JSON estructurado sobre calidad, clasificación visual, confianza, limitaciones
-   y, si corresponde, comparación con la foto inicial.
-5. La interfaz dibuja esas cajas sobre la imagen real; no usa posiciones decorativas.
-6. Open-Meteo se consulta solo si hay GPS. Un fallo no bloquea el caso.
-7. `case-policy.ts` aplica umbrales explícitos y produce estado, urgencia, acción de hoy,
-   evidencia faltante, revisión y motivos de escalamiento.
-8. La UI conserva la historia del caso durante la sesión y permite registrar un seguimiento.
+## Umbrales
 
-Umbrales de producto (no métricas de precisión clínica): calidad mínima 0.55, confianza media
-0.60 y alta 0.80. Sirven para abstenerse y escalar, no para afirmar exactitud científica.
+Calidad 0.55, confianza media 0.60 y alta 0.80. Son umbrales de producto para abstención,
+no métricas de accuracy. Deben calibrarse antes de producción.
 
-## Verificación prevista
+## Verificación
 
-- TypeScript estricto.
-- ESLint.
+- TypeScript estricto y ESLint.
+- Pruebas de entrevista y política.
 - Build de producción.
-- Pruebas deterministas de la política: foto no evaluable, sospecha alta, propagación rápida,
-  problema diferente y comparación de seguimiento.
-
+- Smoke test real con Gemini para planificación, cajas, hipótesis y decisión.
 
