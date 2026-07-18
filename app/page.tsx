@@ -24,7 +24,6 @@ import {
   Upload,
 } from "lucide-react";
 import { AgentInterview } from "@/components/AgentInterview";
-import { SplashScreen } from "@/components/SplashScreen";
 import { answersToFarmerContext, getNextQuestion, type InterviewAnswers, type InterviewKey } from "@/lib/agent/interview";
 import { buildReasoningReport } from "@/lib/agent/reasoning";
 import { decideCase, type CaseStatus } from "@/lib/agent/case-policy";
@@ -526,7 +525,6 @@ export default function Home() {
 
   return (
     <>
-      <SplashScreen />
       <main className="relative mx-auto flex h-dvh max-h-dvh w-full max-w-md flex-col overflow-hidden bg-background text-foreground shadow-xl shadow-slate-900/10 sm:my-4 sm:h-[calc(100dvh-2rem)] sm:max-h-[calc(100dvh-2rem)] sm:border sm:border-[var(--line-soft)]">
       {/* key fuerza el remontaje para que cada paso vuelva a animar su entrada. */}
       <section key={step} className="aa-scroll aa-screen-in min-h-0 flex-1 overflow-y-auto px-4 pb-4 pt-14">
