@@ -7,7 +7,7 @@
     "build": "next build",
     "start": "next start",
     "lint": "eslint",
-    "test:policy": "node --experimental-strip-types --test tests/case-policy.test.mjs tests/interview.test.mjs tests/crop-tracking.test.mjs"
+    "test:policy": "node --experimental-strip-types --test tests/case-policy.test.mjs tests/interview.test.mjs tests/crop-tracking.test.mjs tests/monitoring.test.mjs"
   },
   "dependencies": {
     "@google/genai": "^2.12.0",

@@ -5,7 +5,6 @@ import { useEffect, useId, useMemo, useRef, useState } from "react";
 import {
   Activity,
   AlertTriangle,
-  CalendarClock,
   Camera,
   Check,
   ChevronRight,
@@ -28,7 +27,9 @@ import { AgentInterview } from "@/components/AgentInterview";
 import { answersToFarmerContext, getNextQuestion, type InterviewAnswers, type InterviewKey } from "@/lib/agent/interview";
 import { buildReasoningReport } from "@/lib/agent/reasoning";
 import { decideCase, type CaseStatus } from "@/lib/agent/case-policy";
-import { buildCropTrackingPlan, type CropTrackingPlan } from "@/lib/agent/crop-tracking";
+import { buildCropTrackingPlan } from "@/lib/agent/crop-tracking";
+import { buildMonitoringProtocol, type MonitoringProtocol, type MonitoringRound } from "@/lib/agent/monitoring";
+import { demoFollowUpSequence, loadDemoCheckpointFile, type DemoCheckpoint } from "@/lib/demo/follow-up-sequence";
 import type { AgentStepEvent } from "@/lib/agent/playbook";
 import type { VisionAssessment } from "@/lib/agent/vision-v2";
 import { cn } from "@/lib/utils";
@@ -37,6 +38,7 @@ const MAX_FILE_BYTES = 12 * 1024 * 1024;
 const ACCEPTED = ["image/jpeg", "image/png", "image/webp"];
 const STORAGE_KEY = "agronomo-autonomo-local-case-v3";
 type MobileStep = "cultivo" | "ubicacion" | "foto" | "revision" | "resultado";
+type PlanTab = "hoy" | "seguimiento";
 type Coordinates = { latitude: number; longitude: number };
 type RunSummary = {
   at: string;
@@ -46,26 +48,16 @@ type RunSummary = {
   reasoning: Extract<AgentStepEvent, { step: "reasoning-report" }>["data"];
 };
 
-type JourneyStep = { day: string; title: string; goal: string; proof: string };
-type LocalModelDecision = { mode: string; headline: string; why: string; nextAction: string; canClose: boolean };
 type StoredCase = {
   answers: InterviewAnswers;
   potatoType?: string;
   manualLocation: string;
   coords: Coordinates | null;
   history: RunSummary[];
-  completedTaskIds: string[];
-  simulationIndex: number;
+  demoIndex: number;
   followUpMode: boolean;
   savedAt: string;
 };
-
-const containmentJourney: JourneyStep[] = [
-  { day: "Dia 1", title: "Abrir caso y contener el foco", goal: "Foto inicial, MCA pendiente y accion segura para hoy.", proof: "Foco marcado, hoja base guardada y tareas asignadas." },
-  { day: "Dia 4", title: "Primer seguimiento", goal: "Revisar la misma planta y comparar si el avance se detuvo.", proof: "Nueva foto del mismo foco y evidencia faltante completa." },
-  { day: "Dia 7", title: "Verificar contencion", goal: "Confirmar que no aparecen manchas nuevas alrededor del foco.", proof: "Criterios de contencion casi completos o derivacion activa." },
-  { day: "Dia X", title: "Cerrar o derivar", goal: "Acompanhar al ingeniero agronomo hasta contener o escalar.", proof: "Plaga contenida en simulacion o caso derivado con historial." },
-];
 
 type PotatoVariety = NonNullable<InterviewAnswers["variety"]>;
 
@@ -143,6 +135,24 @@ function statusTone(status: CaseStatus) {
   return "border-primary/20 bg-primary/8 text-primary";
 }
 
+/** Elige icono y color segun el verbo de la accion, para que el paso se lea de un vistazo. */
+function actionVisual(action: string): { Icon: React.ComponentType<{ className?: string }>; tint: { chip: string; bar: string } } {
+  const text = action.toLowerCase();
+  const green = { chip: "border-primary/25 bg-primary/10 text-primary", bar: "bg-primary/60" };
+  const amber = { chip: "border-amber-200 bg-amber-50 text-amber-700", bar: "bg-amber-400" };
+  const red = { chip: "border-red-200 bg-red-50 text-red-600", bar: "bg-red-400" };
+  const slate = { chip: "border-slate-200 bg-slate-50 text-slate-600", bar: "bg-slate-300" };
+
+  if (text.includes("tecnico") || text.includes("técnico") || text.includes("agronomo") || text.includes("agrónomo")) return { Icon: ShieldCheck, tint: red };
+  if (text.includes("no repitas") || text.includes("no continues") || text.includes("no continúes") || text.includes("no apliques")) return { Icon: AlertTriangle, tint: red };
+  if (text.includes("comparte") || text.includes("resumen") || text.includes("historial")) return { Icon: Download, tint: amber };
+  if (text.includes("foto") || text.includes("fotografia") || text.includes("fotografía")) return { Icon: Camera, tint: green };
+  if (text.includes("marca") || text.includes("zona") || text.includes("parcela")) return { Icon: MapPin, tint: amber };
+  if (text.includes("revisa") || text.includes("observa") || text.includes("verifica")) return { Icon: SearchCheck, tint: green };
+  if (text.includes("guarda") || text.includes("referencia")) return { Icon: ClipboardList, tint: slate };
+  return { Icon: Leaf, tint: green };
+}
+
 function cropLabel(value?: string) {
   return cropOptions.find((option) => option.value === value)?.label ?? "Papa";
 }
@@ -159,67 +169,10 @@ function eventNarrative(event: AgentStepEvent) {
   return { q: "Error", a: event.message };
 }
 
-function buildLocalModelDecision(params: {
-  decision: Extract<AgentStepEvent, { step: "policy" }>["data"] | null;
-  hasPendingQuestion: boolean;
-  tracking: CropTrackingPlan;
-  simulationIndex: number;
-  historyLength: number;
-}): LocalModelDecision {
-  const { decision, hasPendingQuestion, tracking, simulationIndex, historyLength } = params;
-  const activeDay = containmentJourney[simulationIndex]?.day ?? "Dia 1";
-
-  if (!decision) {
-    return {
-      mode: "esperando_evidencia",
-      headline: "Necesito foto para decidir",
-      why: "Sin evidencia visual no abro una recomendacion operativa.",
-      nextAction: "Tomar foto del foco y ejecutar revision.",
-      canClose: false,
-    };
-  }
-
-  if (hasPendingQuestion) {
-    return {
-      mode: "preguntar_mca",
-      headline: "Antes del reporte: responder MCA",
-      why: "Hay datos de campo que pueden cambiar urgencia, seguimiento o derivacion.",
-      nextAction: "Responder la pregunta activa. Luego recalculo la decision.",
-      canClose: false,
-    };
-  }
-
-  if (decision.status === "escalado") {
-    return {
-      mode: "derivar",
-      headline: "Derivar con historial listo",
-      why: "La politica detecto criterio de riesgo o fuera de alcance.",
-      nextAction: "Compartir fotos, timeline y acciones con el ingeniero agronomo hoy.",
-      canClose: false,
-    };
-  }
-
-  if (simulationIndex >= containmentJourney.length - 1 || tracking.containmentProgress >= 80) {
-    return {
-      mode: "contener",
-      headline: "Plaga contenida o lista para cierre",
-      why: "Los hitos de seguimiento y criterios de cierre estan cubiertos en la simulacion.",
-      nextAction: "Cerrar foco o dejar vigilancia ligera segun criterio del ingeniero.",
-      canClose: true,
-    };
-  }
-
-  return {
-    mode: "acompanar",
-    headline: `${activeDay}: continuar seguimiento`,
-    why: historyLength <= 1 ? "El caso recien tiene linea base; falta observar tendencia." : "La decision depende de comparar el mismo foco en el tiempo.",
-    nextAction: decision.nextReviewHours ? `Programar siguiente foto en ${decision.nextReviewHours} h.` : tracking.tasks[0]?.label ?? "Mantener tareas activas del plan.",
-    canClose: false,
-  };
-}
 export default function Home() {
   const stableId = useId();
   const [step, setStep] = useState<MobileStep>("cultivo");
+  const [planTab, setPlanTab] = useState<PlanTab>("hoy");
   const caseId = useMemo(() => `AA-CASE-${stableId.replace(/[^a-z0-9]/gi, "").toUpperCase()}`, [stableId]);
   const [file, setFile] = useState<File | null>(null);
   const [preview, setPreview] = useState<string | null>(null);
@@ -233,8 +186,10 @@ export default function Home() {
   const [locating, setLocating] = useState(false);
   const [events, setEvents] = useState<AgentStepEvent[]>([]);
   const [history, setHistory] = useState<RunSummary[]>([]);
-  const [completedTaskIds, setCompletedTaskIds] = useState<string[]>([]);
-  const [simulationIndex, setSimulationIndex] = useState(0);
+  // Ancla temporal del caso: el dia 0 es la foto que sube el productor.
+  const [caseOpenedAt] = useState(() => Date.now());
+  // Avance de la secuencia demo (dia 1, 3, 6, 9). Solo la foto es pregrabada.
+  const [demoIndex, setDemoIndex] = useState(0);
   const [running, setRunning] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [followUpMode, setFollowUpMode] = useState(false);
@@ -257,14 +212,14 @@ export default function Home() {
   const questionKeys = reasoning?.nextQuestionKeys ?? [];
   const pendingQuestion = getNextQuestion(answers, questionKeys);
   const hasPendingAgentQuestion = Boolean(pendingQuestion);
-  const tracking = useMemo(() => buildCropTrackingPlan(history, completedTaskIds), [history, completedTaskIds]);
-  const localModelDecision = useMemo(() => buildLocalModelDecision({
-    decision,
-    hasPendingQuestion: hasPendingAgentQuestion,
-    tracking,
-    simulationIndex,
-    historyLength: history.length,
-  }), [decision, hasPendingAgentQuestion, history.length, simulationIndex, tracking]);
+  const tracking = useMemo(() => buildCropTrackingPlan(history), [history]);
+  // El reloj del protocolo avanza junto con la ronda demo ya registrada.
+  const elapsedDays = demoFollowUpSequence[demoIndex - 1]?.day ?? 0;
+  const protocol = useMemo(
+    () => buildMonitoringProtocol({ runs: history, now: caseOpenedAt + elapsedDays * 24 * 3600_000 }),
+    [history, caseOpenedAt, elapsedDays]
+  );
+  const nextDemoCheckpoint = demoFollowUpSequence[demoIndex] ?? null;
   const reviewEvents = useMemo(
     () => events.filter((event) => ["image-quality", "lesion-detection", "visual-assessment", "weather", "reasoning-report", "policy"].includes(event.step)),
     [events]
@@ -282,8 +237,7 @@ export default function Home() {
           setManualLocation(saved.manualLocation ?? "");
           setCoords(saved.coords ?? null);
           setHistory(saved.history ?? []);
-          setCompletedTaskIds(saved.completedTaskIds ?? []);
-          setSimulationIndex(saved.simulationIndex ?? 0);
+          setDemoIndex(saved.demoIndex ?? 0);
           setFollowUpMode(saved.followUpMode ?? false);
           if (saved.history?.length) setStep("resultado");
           else if (saved.potatoType) setStep("foto");
@@ -311,13 +265,12 @@ export default function Home() {
       manualLocation,
       coords,
       history,
-      completedTaskIds,
-      simulationIndex,
+      demoIndex,
       followUpMode,
       savedAt: new Date().toISOString(),
     };
     window.localStorage.setItem(STORAGE_KEY, JSON.stringify(payload));
-  }, [answers, completedTaskIds, coords, followUpMode, history, manualLocation, potatoType, simulationIndex, storageLoaded]);
+  }, [answers, coords, demoIndex, followUpMode, history, manualLocation, potatoType, storageLoaded]);
 
   useEffect(() => {
     if (!shouldStageQuestions) return;
@@ -357,20 +310,6 @@ export default function Home() {
     if (!nextPendingQuestion) setStep("resultado");
   }
 
-  function toggleTask(taskId: string) {
-    setCompletedTaskIds((current) =>
-      current.includes(taskId) ? current.filter((id) => id !== taskId) : [...current, taskId]
-    );
-  }
-
-  function advanceSimulation() {
-    setSimulationIndex((current) => {
-      const next = Math.min(containmentJourney.length - 1, current + 1);
-      if (next === containmentJourney.length - 1) setCompletedTaskIds(tracking.tasks.map((task) => task.id));
-      return next;
-    });
-  }
-
   function resetCase() {
     if (preview && preview !== baselinePreview) URL.revokeObjectURL(preview);
     if (baselinePreview && baselinePreview !== preview) URL.revokeObjectURL(baselinePreview);
@@ -387,8 +326,7 @@ export default function Home() {
     setLocating(false);
     setEvents([]);
     setHistory([]);
-    setCompletedTaskIds([]);
-    setSimulationIndex(0);
+    setDemoIndex(0);
     setRunning(false);
     setError(null);
     setFollowUpMode(false);
@@ -446,8 +384,8 @@ export default function Home() {
     setStep("foto");
   }
 
-  async function analyze() {
-    if (!file || !caseId) return;
+  async function runAnalysis(params: { source: File; isFollowUp: boolean; dayOffset: number }) {
+    if (!caseId) return;
     setRunning(true);
     setError(null);
     setEvents([]);
@@ -456,14 +394,14 @@ export default function Home() {
     setReasoningReplayDone(false);
     setStep("revision");
     try {
-      const prepared = await prepareImage(file);
+      const prepared = await prepareImage(params.source);
       const response = await fetch("/api/agent", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           caseId,
           ...prepared,
-          baselineImageBase64: followUpMode ? baselineBase64 ?? undefined : undefined,
+          baselineImageBase64: params.isFollowUp ? baselineBase64 ?? undefined : undefined,
           ...(coords ?? {}),
           farmer,
         }),
@@ -495,13 +433,13 @@ export default function Home() {
       const investigation = received.find((event) => event.step === "reasoning-report");
       const policy = received.find((event) => event.step === "policy");
       if (visual?.step === "visual-assessment" && investigation?.step === "reasoning-report" && policy?.step === "policy") {
-        setHistory((previous) => [...previous, { at: new Date().toISOString(), followUp: followUpMode, assessment: visual.data, decision: policy.data, reasoning: investigation.data }]);
-        setCompletedTaskIds([]);
-        setSimulationIndex(0);
-        if (!baselineBase64) {
-          setBaselineBase64(prepared.imageBase64);
-          setBaselinePreview(preview);
-        }
+        // El caso se ancla al dia 0; cada ronda queda fechada en su dia del protocolo.
+        const at = new Date(caseOpenedAt + params.dayOffset * 24 * 3600_000).toISOString();
+        setHistory((previous) => [...previous, { at, followUp: params.isFollowUp, assessment: visual.data, decision: policy.data, reasoning: investigation.data }]);
+        // La foto del dia 0 se conserva para el reporte al tecnico...
+        if (!baselinePreview) setBaselinePreview(preview);
+        // ...pero la comparacion del proximo checkpoint usa la revision mas reciente.
+        setBaselineBase64(prepared.imageBase64);
         if (!getNextQuestion(answers, investigation.data.nextQuestionKeys)) setStep("resultado");
       }
     } catch (reason) {
@@ -511,17 +449,30 @@ export default function Home() {
     }
   }
 
-  function beginFollowUp() {
-    setSimulationIndex((current) => Math.max(current, 1));
-    setFollowUpMode(true);
-    setFile(null);
-    setPreview(null);
-    setEvents([]);
-    setReasoningRevealCount(0);
-    setQuestionsReady(false);
-    setReasoningReplayDone(false);
-    setError(null);
-    setStep("foto");
+  /** Foto del dia 0: la sube el productor. */
+  function analyzeInitialPhoto() {
+    if (!file) return;
+    void runAnalysis({ source: file, isFollowUp: false, dayOffset: 0 });
+  }
+
+  /**
+   * Checkpoint de la demo: carga la foto del dia correspondiente y ejecuta el
+   * pipeline real de vision. Solo la foto esta pregrabada, nunca el resultado.
+   */
+  async function runDemoCheckpoint() {
+    const checkpoint = demoFollowUpSequence[demoIndex];
+    if (!checkpoint || running) return;
+    try {
+      const source = await loadDemoCheckpointFile(checkpoint);
+      setFollowUpMode(true);
+      setDemoIndex((current) => current + 1);
+      setFile(source);
+      if (preview && preview !== baselinePreview) URL.revokeObjectURL(preview);
+      setPreview(URL.createObjectURL(source));
+      await runAnalysis({ source, isFollowUp: true, dayOffset: checkpoint.day });
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : "No se pudo simular el seguimiento.");
+    }
   }
 
   function downloadReport() {
@@ -533,18 +484,18 @@ export default function Home() {
       `Tipo de papa: ${cropLabel(potatoType)}`,
       manualLocation ? `Ubicacion manual: ${manualLocation}` : coords ? `GPS: ${coords.latitude.toFixed(5)}, ${coords.longitude.toFixed(5)}` : "Ubicacion: no compartida",
       "",
-      "LLM LOCAL SIMULADO",
-      `Decision: ${localModelDecision.headline}`,
-      `Razon: ${localModelDecision.why}`,
-      `Siguiente accion: ${localModelDecision.nextAction}`,
+      "PROTOCOLO DE ACOMPANAMIENTO",
+      `Estado: ${protocol.stateLabel}`,
+      `Tendencia: ${protocol.trendLabel}`,
+      `Seguimientos completados: ${protocol.followUpsCompleted}`,
+      ...(protocol.closingReason ? [`Motivo de cierre: ${protocol.closingReason}`] : []),
+      `Siguiente paso: ${protocol.nextInstruction}`,
       "",
-      "PLAN DEL AGENTE",
-      ...containmentJourney.map((item, index) => `${index <= simulationIndex ? "[x]" : "[ ]"} ${item.day}: ${item.title} - ${item.goal}`),
+      "RONDAS DE REVISION",
+      ...protocol.rounds.map((round) => `[${round.status === "completado" ? "x" : " "}] ${round.dayLabel} - ${round.title}: ${round.detail}`),
       "",
       "SEGUIMIENTO DEL CULTIVO",
-      `Fase: ${tracking.phaseLabel}`,
-      `Progreso de contencion: ${tracking.containmentProgress}%`,
-      `Proxima revision: ${tracking.nextReviewLabel}`,
+      `Progreso de contencion: ${protocol.containmentProgress}%`,
       `Resumen: ${tracking.summary}`,
       "",
       "TAREAS",
@@ -620,17 +571,61 @@ export default function Home() {
           </div>
         </ScreenShell>}
 
-        {step === "resultado" && <ScreenShell icon={<ClipboardList className="size-7" />} kicker="Acompanamiento" title={decision?.headline ?? "Plan de contencion"} subtitle="Dia 1, Dia 4, Dia 7 y Dia X: el agente acompana al ingeniero hasta contener o derivar.">
-          {decision && <div className="space-y-4">
-            <span className={cn("inline-flex rounded-full border px-3 py-1.5 text-xs font-bold", statusTone(decision.status))}>{statusLabel(decision.status)} - {decision.urgency.replace("_", " ")}</span>
-            <ol className="grid gap-3">
-              {decision.actionToday.map((action, index) => <li key={action} className="aa-inner grid grid-cols-[34px_1fr] gap-3 p-3"><span className="grid size-8 place-items-center rounded-full bg-primary/15 font-bold text-primary">{index + 1}</span><span className="pt-1 text-sm leading-snug">{action}</span></li>)}
-            </ol>
-            <div className="rounded-xl border border-amber-200 bg-amber-50 p-3 text-sm text-amber-800">{decision.safetyNote}</div>
-            {reasoning && <AgentThoughts events={events.filter((event) => ["visual-assessment", "reasoning-report", "policy"].includes(event.step))} running={false} />}
-            <AgentInterview answers={answers} onAnswer={answerQuestion} questionKeys={questionKeys} hasAnalysis={Boolean(reasoning)} disabled={running} />
-            <LocalModelCard decision={localModelDecision} />
-            <TrackingCenter tracking={tracking} simulationIndex={simulationIndex} onAdvanceSimulation={advanceSimulation} onToggleTask={toggleTask} />
+        {step === "resultado" && <ScreenShell icon={<ClipboardList className="size-7" />} kicker="Plan" title={decision?.headline ?? "Plan de contencion"} subtitle={`${protocol.stateLabel}. ${protocol.trendLabel}.`} compactHeader>
+          {decision && <div className="flex min-h-0 flex-col gap-3">
+            <div className="grid shrink-0 grid-cols-2 gap-1 rounded-xl bg-slate-100 p-1">
+              {([["hoy", "Acciones hoy"], ["seguimiento", "Seguimiento"]] as const).map(([value, label]) => (
+                <button key={value} type="button" onClick={() => setPlanTab(value)} aria-pressed={planTab === value}
+                  className={cn("rounded-[8px] px-2 py-2 text-xs font-bold transition", planTab === value ? "bg-white text-primary shadow-sm" : "text-muted-foreground")}>
+                  {label}
+                </button>
+              ))}
+            </div>
+
+            {planTab === "hoy" && <div className="min-h-0 space-y-3">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className={cn("inline-flex rounded-full border px-2.5 py-1 text-[11px] font-bold", statusTone(decision.status))}>{statusLabel(decision.status)}</span>
+                {assessment && <span className="inline-flex rounded-full border border-[var(--line-soft)] bg-white px-2.5 py-1 text-[11px] font-bold text-muted-foreground">Confianza {Math.round(assessment.confidence * 100)}%</span>}
+              </div>
+
+              <ol className="grid gap-2">
+                {decision.actionToday.map((action, index) => {
+                  const { Icon, tint } = actionVisual(action);
+                  return <li key={action} className="group relative overflow-hidden rounded-xl border border-[var(--line-soft)] bg-white p-2.5 shadow-sm transition hover:border-primary/35">
+                    <span className={cn("absolute inset-y-0 left-0 w-1", tint.bar)} />
+                    <span className="grid grid-cols-[34px_1fr] items-start gap-2.5 pl-1.5">
+                      <span className={cn("grid size-8 place-items-center rounded-xl border", tint.chip)}>
+                        <Icon className="size-4" />
+                      </span>
+                      <span className="min-w-0">
+                        <span className="flex items-center gap-1.5">
+                          <span className="text-[9px] font-bold uppercase tracking-wider text-muted-foreground">Paso {index + 1}</span>
+                        </span>
+                        <span className="mt-0.5 block text-[13px] font-medium leading-snug">{action}</span>
+                      </span>
+                    </span>
+                  </li>;
+                })}
+              </ol>
+
+              {decision.escalationReasons.length > 0 && <div className="rounded-xl border border-red-200 bg-red-50 p-2.5">
+                <p className="text-xs font-bold text-red-700">Motivo de derivacion</p>
+                <ul className="mt-1 grid gap-0.5">
+                  {decision.escalationReasons.map((item) => <li key={item} className="text-[13px] leading-snug text-red-700">{item}</li>)}
+                </ul>
+              </div>}
+
+              <p className="rounded-xl border border-amber-200 bg-amber-50 p-2.5 text-[12px] leading-snug text-amber-800">{decision.safetyNote}</p>
+
+              {hasPendingAgentQuestion && <AgentInterview answers={answers} onAnswer={answerQuestion} questionKeys={questionKeys} hasAnalysis={Boolean(reasoning)} disabled={running} compact />}
+            </div>}
+
+            {planTab === "seguimiento" && <FollowUpPlan
+              protocol={protocol}
+              nextCheckpoint={nextDemoCheckpoint}
+              running={running}
+              onRunCheckpoint={runDemoCheckpoint}
+            />}
           </div>}
         </ScreenShell>}
 
@@ -642,11 +637,13 @@ export default function Home() {
           <button type="button" onClick={useManualLocation} className="aa-btn-secondary w-full">Usar ubicacion manual</button>
           <button type="button" onClick={locate} disabled={locating} className="text-xs font-bold text-muted-foreground disabled:opacity-40">Reintentar GPS</button>
         </div>}
-        {step === "foto" && <button type="button" onClick={analyze} disabled={!file || running} className="aa-btn-primary flex w-full items-center justify-center gap-2 disabled:opacity-40"><Sprout className="size-4" />Analizar</button>}
+        {step === "foto" && <button type="button" onClick={analyzeInitialPhoto} disabled={!file || running} className="aa-btn-primary flex w-full items-center justify-center gap-2 disabled:opacity-40"><Sprout className="size-4" />Analizar</button>}
         {step === "revision" && <button type="button" onClick={() => setStep(decision && !hasPendingAgentQuestion ? "resultado" : "foto")} disabled={(running && !decision) || hasPendingAgentQuestion} className="aa-btn-primary flex w-full items-center justify-center gap-2 disabled:opacity-40">{running ? "Analizando..." : hasPendingAgentQuestion ? "Responder preguntas" : decision ? "Ver resultado" : "Cambiar foto"}<ChevronRight className="size-4" /></button>}
         {step === "resultado" && <div className="grid grid-cols-2 gap-2">
           <button type="button" onClick={downloadReport} disabled={!history.length} className="aa-btn-secondary disabled:opacity-40"><Download className="mr-2 inline size-4" />Resumen</button>
-          <button type="button" onClick={beginFollowUp} disabled={!decision?.nextReviewHours} className="aa-btn-primary disabled:opacity-40">Seguimiento</button>
+          {nextDemoCheckpoint
+            ? <button type="button" onClick={runDemoCheckpoint} disabled={running} className="aa-btn-primary disabled:opacity-40">{running ? "Analizando..." : `Ir al dia ${nextDemoCheckpoint.day}`}</button>
+            : <button type="button" onClick={resetCase} className="aa-btn-primary">Nuevo caso</button>}
         </div>}
         <div aria-label="Paso actual del flujo" className="grid grid-cols-5 gap-1 rounded-xl bg-slate-100 p-1">
           {tabs.map(({ step: target, shortLabel, icon: Icon }) => {
@@ -666,14 +663,14 @@ export default function Home() {
   );
 }
 
-function ScreenShell({ icon, kicker, title, subtitle, children, hideHeader = false }: { icon: React.ReactNode; kicker: string; title: string; subtitle: string; children: React.ReactNode; hideHeader?: boolean }) {
+function ScreenShell({ icon, kicker, title, subtitle, children, hideHeader = false, compactHeader = false }: { icon: React.ReactNode; kicker: string; title: string; subtitle: string; children: React.ReactNode; hideHeader?: boolean; compactHeader?: boolean }) {
   return <div>
-    {!hideHeader && <div className="mb-4 flex items-start gap-3">
-      <div className="grid size-10 shrink-0 place-items-center rounded-[8px] border border-primary/15 bg-primary/8 text-primary">{icon}</div>
+    {!hideHeader && <div className={cn("flex items-start gap-3", compactHeader ? "mb-3" : "mb-4")}>
+      <div className={cn("grid shrink-0 place-items-center rounded-[8px] border border-primary/15 bg-primary/8 text-primary", compactHeader ? "size-9" : "size-10")}>{icon}</div>
       <div className="min-w-0 flex-1">
         <p className="text-[10px] font-bold uppercase tracking-wider text-primary">{kicker}</p>
-        <h2 className="mt-1 font-heading text-xl font-bold leading-tight tracking-normal">{title}</h2>
-        <p className="mt-1 text-sm leading-snug text-muted-foreground">{subtitle}</p>
+        <h2 className={cn("mt-0.5 font-heading font-bold leading-tight tracking-normal", compactHeader ? "text-base" : "text-xl")}>{title}</h2>
+        <p className={cn("mt-0.5 leading-snug text-muted-foreground", compactHeader ? "text-[11px]" : "mt-1 text-sm")}>{subtitle}</p>
       </div>
     </div>}
     {children}
@@ -747,97 +744,66 @@ function AgentThoughts({ events, running, replaying = false }: { events: AgentSt
     </div>
   </div>;
 }
-function LocalModelCard({ decision, compact = false }: { decision: LocalModelDecision; compact?: boolean }) {
-  return <section className={cn("rounded-xl border border-primary/20 bg-primary/5", compact ? "p-3" : "p-4")}>
-    <div className="flex items-start gap-3">
-      <div className="grid size-9 shrink-0 place-items-center rounded-xl bg-primary text-white"><Sparkles className="size-4" /></div>
+
+const outcomeStyles: Record<NonNullable<MonitoringRound["outcome"]>, { label: string; className: string }> = {
+  linea_base: { label: "Linea base", className: "border-slate-200 bg-slate-50 text-muted-foreground" },
+  mejorando: { label: "Mejorando", className: "border-primary/25 bg-primary/8 text-primary" },
+  sin_cambio: { label: "Sin cambio", className: "border-amber-200 bg-amber-50 text-amber-700" },
+  empeorando: { label: "Empeorando", className: "border-red-200 bg-red-50 text-red-700" },
+  no_comparable: { label: "No comparable", className: "border-slate-200 bg-slate-50 text-muted-foreground" },
+};
+
+/** Plan de seguimiento: rondas ya evaluadas y el proximo checkpoint del protocolo. */
+function FollowUpPlan({ protocol, nextCheckpoint, running, onRunCheckpoint }: {
+  protocol: MonitoringProtocol;
+  nextCheckpoint: DemoCheckpoint | null;
+  running: boolean;
+  onRunCheckpoint: () => void;
+}) {
+  const derived = protocol.state === "derivado";
+  const contained = protocol.state === "contenido";
+  return <div className="space-y-2.5">
+    <div className="flex items-start gap-2.5 rounded-xl border border-[var(--line-soft)] bg-white p-2.5">
+      <div className={cn("grid size-9 shrink-0 place-items-center rounded-xl border", derived ? "border-red-200 bg-red-50 text-red-600" : "border-primary/25 bg-primary/10 text-primary")}>
+        {derived ? <AlertTriangle className="size-4" /> : contained ? <ShieldCheck className="size-4" /> : <Activity className="size-4" />}
+      </div>
       <div className="min-w-0 flex-1">
-        <div className="flex items-center justify-between gap-2">
-          <p className="text-[10px] font-bold uppercase tracking-wider text-primary">Motor de decision</p>
-          <span className="rounded-full bg-white px-2 py-1 text-[10px] font-bold text-muted-foreground">{decision.mode}</span>
-        </div>
-        <h2 className={cn("mt-1 font-heading font-bold leading-tight", compact ? "text-base" : "text-xl")}>{decision.headline}</h2>
-        <p className="mt-1 text-xs leading-snug text-muted-foreground">{decision.why}</p>
-        <div className="mt-3 rounded-lg bg-white p-2 text-xs text-muted-foreground">
-          <b className="text-foreground">Decision:</b> {decision.nextAction}
-        </div>
+        <p className="text-[13px] font-bold leading-tight">{protocol.stateLabel}</p>
+        <p className="mt-0.5 text-[11px] leading-snug text-muted-foreground">{protocol.closingReason ?? protocol.nextInstruction}</p>
       </div>
-    </div>
-  </section>;
-}
-function TrackingCenter({ tracking, simulationIndex, onAdvanceSimulation, onToggleTask }: { tracking: CropTrackingPlan; simulationIndex: number; onAdvanceSimulation: () => void; onToggleTask: (taskId: string) => void }) {
-  return <section className="rounded-xl border border-[var(--line-soft)] bg-white p-4">
-    <div className="flex items-start justify-between gap-3">
-      <div>
-        <p className="text-[11px] font-bold uppercase tracking-wider text-primary">Seguimiento</p>
-        <h2 className="mt-1 font-heading text-xl font-bold leading-tight">{tracking.phaseLabel}</h2>
-        <p className="mt-1 text-sm leading-snug text-muted-foreground">{tracking.summary}</p>
-      </div>
-      <div className="grid size-12 shrink-0 place-items-center rounded-2xl border border-primary/25 bg-primary/10 text-primary">
-        <Activity className="size-5" />
+      <div className="shrink-0 text-right">
+        <p className="font-heading text-lg font-bold leading-none text-primary">{protocol.containmentProgress}%</p>
+        <p className="text-[9px] font-bold uppercase text-muted-foreground">Contencion</p>
       </div>
     </div>
 
-    <div className="mt-4 rounded-xl border border-primary/15 bg-primary/5 p-3">
-      <div className="flex items-center justify-between gap-3">
-        <div>
-          <p className="text-sm font-bold">Ruta para simular</p>
-          <p className="mt-1 text-xs text-muted-foreground">Avanza la demo hasta el Dia X.</p>
-        </div>
-      </div>
-      <div className="mt-3 grid gap-2">
-        {containmentJourney.map((item, index) => {
-          const done = index < simulationIndex;
-          const active = index === simulationIndex;
-          return <div key={item.day} className={cn("grid grid-cols-[48px_1fr] gap-3 rounded-xl border p-3", done ? "border-primary/25 bg-white" : active ? "border-primary/45 bg-white" : "border-[var(--line-soft)] bg-white/60 opacity-70")}>
-            <span className={cn("grid h-9 place-items-center rounded-full text-[11px] font-bold", done ? "bg-primary text-white" : active ? "bg-primary/10 text-primary" : "bg-slate-100 text-muted-foreground")}>{done ? <Check className="size-4" /> : item.day.replace("Dia ", "D")}</span>
-            <span className="min-w-0">
-              <span className="block text-sm font-bold leading-tight">{item.title}</span>
-              <span className="mt-1 block text-xs leading-snug text-muted-foreground">{item.goal}</span>
-              {active && <span className="mt-2 block rounded-lg bg-slate-50 px-2 py-1 text-[11px] text-muted-foreground">Prueba esperada: {item.proof}</span>}
+    <div className="aa-scroll grid max-h-[38dvh] gap-1.5 overflow-y-auto">
+      {protocol.rounds.map((round) => {
+        const done = round.status === "completado";
+        const style = round.outcome ? outcomeStyles[round.outcome] : null;
+        return <div key={round.index} className={cn("grid grid-cols-[34px_1fr] gap-2.5 rounded-xl border p-2.5", done ? "border-primary/25 bg-white" : "border-dashed border-[var(--line-soft)] bg-slate-50/60")}>
+          <span className={cn("grid h-7 place-items-center rounded-full text-[10px] font-bold", done ? "bg-primary text-white" : "bg-slate-100 text-muted-foreground")}>
+            {done ? <Check className="size-3.5" /> : round.dayLabel.replace("Día ", "D")}
+          </span>
+          <span className="min-w-0">
+            <span className="flex items-center justify-between gap-2">
+              <span className="truncate text-[13px] font-bold leading-tight">{round.dayLabel}</span>
+              {style && <span className={cn("shrink-0 rounded-full border px-1.5 py-0.5 text-[9px] font-bold", style.className)}>{style.label}</span>}
             </span>
-          </div>;
-        })}
-      </div>
-      <button type="button" onClick={onAdvanceSimulation} disabled={simulationIndex >= containmentJourney.length - 1} className="aa-btn-primary mt-3 flex w-full items-center justify-center gap-2 disabled:opacity-45">
-        {simulationIndex >= containmentJourney.length - 1 ? "Plaga contenida en simulacion" : `Simular ${containmentJourney[simulationIndex + 1]?.day}`}
-        <ChevronRight className="size-4" />
+            <span className="mt-0.5 line-clamp-2 block text-[11px] leading-snug text-muted-foreground">{round.detail}</span>
+          </span>
+        </div>;
+      })}
+    </div>
+
+    {nextCheckpoint && <div className="rounded-xl border border-primary/20 bg-primary/5 p-2.5">
+      <p className="text-[13px] font-bold leading-tight">Proxima revision: dia {nextCheckpoint.day}</p>
+      <p className="mt-0.5 text-[11px] leading-snug text-muted-foreground">{nextCheckpoint.caption}. {derived ? "Caso derivado: la foto documenta el avance para el tecnico." : "Se compara contra la revision anterior del mismo foco."}</p>
+      <button type="button" onClick={onRunCheckpoint} disabled={running} className="aa-btn-primary mt-2 flex w-full items-center justify-center gap-2 disabled:opacity-45">
+        {running ? <Loader2 className="size-4 animate-spin" /> : <Camera className="size-4" />}
+        {running ? "Analizando..." : `Registrar revision del dia ${nextCheckpoint.day}`}
       </button>
-    </div>
-
-    <div className="mt-4 grid grid-cols-2 gap-3">
-      <div className="aa-inner p-3">
-        <div className="flex items-center gap-2 text-primary"><ShieldCheck className="size-4" /><p className="text-[10px] font-bold uppercase">Contencion</p></div>
-        <p className="mt-2 font-heading text-3xl font-bold">{tracking.containmentProgress}%</p>
-      </div>
-      <div className="aa-inner p-3">
-        <div className="flex items-center gap-2 text-primary"><CalendarClock className="size-4" /><p className="text-[10px] font-bold uppercase">Proxima</p></div>
-        <p className="mt-2 text-sm font-bold leading-tight">{tracking.nextReviewLabel}</p>
-      </div>
-    </div>
-
-    {tracking.tasks.length > 0 && <div className="mt-4">
-      <p className="text-sm font-bold">Tareas</p>
-      <div className="mt-2 grid gap-2">
-        {tracking.tasks.map((task) => <button key={task.id} type="button" onClick={() => onToggleTask(task.id)} className={cn("aa-inner flex items-start gap-3 p-3 text-left transition", task.status === "hecho" && "border-primary/30 bg-primary/8")}>
-          <span className={cn("mt-0.5 grid size-6 shrink-0 place-items-center rounded-full border text-[10px]", task.status === "hecho" ? "border-primary bg-primary text-white" : "border-slate-300 text-muted-foreground")}>{task.status === "hecho" ? <Check className="size-3.5" /> : task.priority[0].toUpperCase()}</span>
-          <span className="min-w-0"><span className="block text-sm font-bold leading-snug">{task.label}</span><span className="mt-1 block text-xs text-muted-foreground">{task.due} - prioridad {task.priority}</span></span>
-        </button>)}
-      </div>
+      <p className="mt-1.5 text-center text-[9px] leading-snug text-muted-foreground">Demo: la foto esta pregrabada, el analisis se ejecuta de verdad.</p>
     </div>}
-
-    <div className="mt-4">
-      <p className="text-sm font-bold">Cierre del foco</p>
-      <div className="mt-2 grid gap-2">
-        {tracking.criteria.map((criterion) => <div key={criterion.id} className="flex items-center gap-2 rounded-xl border border-[var(--line-soft)] px-3 py-2 text-sm text-muted-foreground">
-          {criterion.met ? <Check className="size-4 text-primary" /> : <span className="size-4 rounded-full border border-slate-300" />}
-          {criterion.label}
-        </div>)}
-      </div>
-    </div>
-  </section>;
+  </div>;
 }
-
-
-
-

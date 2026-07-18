@@ -3,6 +3,17 @@ import { buildPotatoVisualScopePrompt } from "@/lib/data/potato-visual-scope";
 import type { FarmerContext } from "@/lib/agent/case-policy";
 
 const VISION_MODEL = process.env.GEMINI_VISION_MODEL ?? "gemini-3.5-flash";
+/**
+ * Cada modelo tiene su propia cuota. Si el principal responde 429 el agente
+ * reintenta con el siguiente en vez de dejar el caso sin evaluación.
+ */
+const FALLBACK_MODELS = (process.env.GEMINI_VISION_FALLBACKS ?? "gemini-3-flash-preview,gemini-3.1-flash-lite")
+  .split(",").map((model) => model.trim()).filter(Boolean);
+
+const isQuotaError = (error: unknown) => {
+  const message = error instanceof Error ? error.message : String(error);
+  return message.includes("429") || message.includes("RESOURCE_EXHAUSTED");
+};
 export type VisualClassification = "rancha_compatible" | "alternariosis_compatible" | "sana" | "otro_problema" | "incierto";
 export interface DetectedLesion {
   label: string;
@@ -136,12 +147,24 @@ export async function assessPotatoImages(params: {
   contents.push({ inlineData: { mimeType: params.mediaType, data: params.imageBase64 } });
   contents.push({ text: `CONTEXTO DECLARADO POR EL PRODUCTOR (no lo presentes como evidencia visual): ${JSON.stringify(params.farmer)}` });
   contents.push({ text: params.baselineImageBase64 ? "Evalúa la foto actual, localiza manchas y compárala con la referencia. Contrasta sin ocultar discordancias con el contexto declarado." : "Localiza las manchas y evalúa esta foto inicial de follaje de papa. Contrasta sin ocultar discordancias con el contexto declarado." });
-  const response = await ai.models.generateContent({ model: VISION_MODEL, contents, config: {
+  const config = {
     systemInstruction: SYSTEM_PROMPT,
     responseMimeType: "application/json",
     responseSchema: SCHEMA,
     maxOutputTokens: 4000,
-  } });
-  if (!response.text) throw new Error("El modelo no devolvió una evaluación visual.");
-  return parseAssessment(response.text);
+  };
+  let lastQuotaError: unknown = null;
+  for (const model of [VISION_MODEL, ...FALLBACK_MODELS]) {
+    try {
+      const response = await ai.models.generateContent({ model, contents, config });
+      if (!response.text) throw new Error("El modelo no devolvió una evaluación visual.");
+      return parseAssessment(response.text);
+    } catch (error) {
+      if (!isQuotaError(error)) throw error;
+      lastQuotaError = error;
+    }
+  }
+  throw new Error(
+    `Se agotó la cuota de los modelos de visión disponibles. Reintenta en unos minutos. (${lastQuotaError instanceof Error ? lastQuotaError.message.slice(0, 120) : ""})`
+  );
 }
