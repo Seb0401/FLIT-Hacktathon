@@ -29,7 +29,7 @@ import { buildReasoningReport } from "@/lib/agent/reasoning";
 import { decideCase, type CaseStatus } from "@/lib/agent/case-policy";
 import { buildCropTrackingPlan } from "@/lib/agent/crop-tracking";
 import { buildMonitoringProtocol, type MonitoringProtocol, type MonitoringRound } from "@/lib/agent/monitoring";
-import { demoFollowUpSequence, loadDemoCheckpointFile, type DemoCheckpoint } from "@/lib/demo/follow-up-sequence";
+import { demoFollowUpSequence, demoInitialPhoto, loadDemoCheckpointFile, type DemoCheckpoint } from "@/lib/demo/follow-up-sequence";
 import type { AgentStepEvent } from "@/lib/agent/playbook";
 import type { VisionAssessment } from "@/lib/agent/vision-v2";
 import { cn } from "@/lib/utils";
@@ -449,6 +449,16 @@ export default function Home() {
     }
   }
 
+  /** Carga la foto de prueba del dia 0 sin pasar por el selector de archivos. */
+  async function useDemoInitialPhoto() {
+    try {
+      const source = await loadDemoCheckpointFile(demoInitialPhoto);
+      chooseFile(source);
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : "No se pudo cargar la foto de prueba.");
+    }
+  }
+
   /** Foto del dia 0: la sube el productor. */
   function analyzeInitialPhoto() {
     if (!file) return;
@@ -560,6 +570,10 @@ export default function Home() {
             </> : <span className="grid h-full place-items-center p-6 text-center"><span><span className="mx-auto mb-4 grid size-16 place-items-center rounded-full bg-primary/10 text-primary"><Upload className="size-7" /></span><span className="block text-lg font-bold">Tomar foto</span><span className="mt-2 block text-sm text-muted-foreground">JPEG, PNG o WebP</span></span></span>}
           </button>
           <input ref={fileRef} type="file" accept={ACCEPTED.join(",")} capture="environment" className="hidden" onChange={(event) => chooseFile(event.target.files?.[0] ?? null)} />
+          {!followUpMode && <button type="button" onClick={useDemoInitialPhoto} disabled={running} className="aa-press mt-3 flex w-full items-center justify-center gap-2 rounded-xl border border-dashed border-primary/35 bg-primary/5 px-3 py-2.5 text-xs font-bold text-primary transition hover:bg-primary/10 disabled:opacity-40">
+            <Sparkles className="size-3.5" />
+            Usar foto de prueba (Dia 0)
+          </button>}
         </ScreenShell>}
 
         {step === "revision" && <ScreenShell icon={running ? <Loader2 className="size-7 animate-spin" /> : questionsReady ? <MessageCircleQuestion className="size-7" /> : <SearchCheck className="size-7" />} kicker={questionsReady ? "MCA" : "Razonamiento IA"} title={running ? "Analizando evidencia" : questionsReady ? "Preguntas necesarias" : "Razonamiento listo"} subtitle={questionsReady ? "Solo falta el contexto que cambia la decision." : "El agente cruza vision, clima y politica de caso antes de preguntar."} hideHeader>

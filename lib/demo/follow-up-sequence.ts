@@ -9,6 +9,13 @@ export interface DemoCheckpoint {
   caption: string;
 }
 
+/** Foto del dia 0: en la demo reemplaza a la que subiria el productor. */
+export const demoInitialPhoto: DemoCheckpoint = {
+  day: 0,
+  src: "/demo_seguimiento_papa_labeled/dia_0_inicio.jpg",
+  caption: "Foto inicial del foco",
+};
+
 export const demoFollowUpSequence: DemoCheckpoint[] = [
   { day: 1, src: "/demo_seguimiento_papa_labeled/dia_1_seguimiento_temprano.png", caption: "Primeras señales de seguimiento" },
   { day: 3, src: "/demo_seguimiento_papa_labeled/dia_3_progresion_moderada.png", caption: "Progresión moderada" },
